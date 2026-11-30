@@ -967,7 +967,10 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
       {/* The row's heading already names the guest for screen readers. */}
       {userMessage.guestName !== undefined ? (
         <div aria-hidden>
-          <GuestMessageName name={userMessage.guestName} />
+          <GuestMessageName
+            name={userMessage.guestName}
+            autoApproved={userMessage.guestAutoApproved === true}
+          />
         </div>
       ) : null}
       {(row.message.inputIntent === "steer" ||

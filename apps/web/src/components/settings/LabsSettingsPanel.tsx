@@ -1,13 +1,20 @@
-import { msg } from "gt-react";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAuth } from "@clerk/react";
 import { Link } from "@tanstack/react-router";
 import {
   AgentFeedbackMode,
+  DEFAULT_SERVER_SETTINGS,
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
+  GUEST_SHARE_AUTO_APPROVAL_DEFAULT_MAX_TURNS,
+  GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+  GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+  GUEST_SHARE_DEFAULT_MAX_RUNTIME_MODE,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
+  type RuntimeMode,
 } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
+
+import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
@@ -131,7 +138,7 @@ function GuestLinksRowWithSignIn() {
   );
 }
 
-function GuestLinksRow() {
+export function GuestLinksRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -147,31 +154,193 @@ function GuestLinksRow() {
     (policy) => managedCapabilityDenial(policy, "connect", messages),
   );
   return (
-    <SettingsRow
-      serverScoped
-      {...searchableSetting("guest-links")}
-      settingKeys={["guestSharingEnabled"]}
-      // Turning guest links off still works without T3 Connect.
-      managed={settings.guestSharingEnabled ? undefined : connectDenial}
-      description={
-        <T>
-          Share a thread with a guest who watches it live in a browser and sends messages you
-          approve. Needs T3 Connect: sign in and link this machine in{" "}
-          <Link to="/settings/access" className="underline underline-offset-2">
-            Sharing & access
-          </Link>
-          . Turning it off stops every guest link.
-        </T>
-      }
-      control={
-        <ScopedSwitch
-          settingKeys={["guestSharingEnabled"]}
-          checked={settings.guestSharingEnabled}
-          onCheckedChange={(checked) => updateSettings({ guestSharingEnabled: Boolean(checked) })}
-          aria-label={gt("Guest links")}
-        />
-      }
-    />
+    <>
+      <SettingsRow
+        serverScoped
+        {...searchableSetting("guest-links")}
+        settingKeys={["guestSharingEnabled"]}
+        // Turning guest links off still works without T3 Connect.
+        managed={settings.guestSharingEnabled ? undefined : connectDenial}
+        description={
+          <T>
+            Share a thread with a guest who watches it live in a browser and sends messages you
+            approve. Needs T3 Connect: sign in and link this machine in{" "}
+            <Link to="/settings/access" className="underline underline-offset-2">
+              Sharing & access
+            </Link>
+            . Turning it off stops every guest link.
+          </T>
+        }
+        control={
+          <ScopedSwitch
+            settingKeys={["guestSharingEnabled"]}
+            checked={settings.guestSharingEnabled}
+            onCheckedChange={(checked) => updateSettings({ guestSharingEnabled: Boolean(checked) })}
+            aria-label={gt("Guest links")}
+          />
+        }
+      />
+      {settings.guestSharingEnabled ? <GuestAutoApprovalSettings /> : null}
+    </>
+  );
+}
+
+function GuestAutoApprovalSettings() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  const m = useMessages();
+  const mixedMaxTurns = useScopedSettingsMixed(["guestSharingAutoApprovalDefaultMaxTurns"]);
+  const mixedMaxMode = useScopedSettingsMixed(["guestSharingAutoApprovalMaxRuntimeMode"]);
+  const currentMaxTurns = settings.guestSharingAutoApprovalDefaultMaxTurns;
+  const currentMaxMode = settings.guestSharingAutoApprovalMaxRuntimeMode;
+  const turnsDifferFromDefault = currentMaxTurns !== GUEST_SHARE_AUTO_APPROVAL_DEFAULT_MAX_TURNS;
+  const modeDiffersFromDefault = currentMaxMode !== GUEST_SHARE_DEFAULT_MAX_RUNTIME_MODE;
+
+  return (
+    <>
+      <SettingsRow
+        serverScoped
+        {...searchableSetting("guest-auto-approval")}
+        settingKeys={["guestSharingAutoApprovalEnabled"]}
+        description={
+          <T>
+            Allow creating trusted guest links that auto-dispatch messages up to a turn budget and
+            permission ceiling without waiting for manual approval.
+          </T>
+        }
+        control={
+          <ScopedSwitch
+            settingKeys={["guestSharingAutoApprovalEnabled"]}
+            checked={settings.guestSharingAutoApprovalEnabled}
+            onCheckedChange={(checked) =>
+              updateSettings({ guestSharingAutoApprovalEnabled: Boolean(checked) })
+            }
+            aria-label={gt("Guest auto-approval")}
+          />
+        }
+      />
+      {settings.guestSharingAutoApprovalEnabled ? (
+        <>
+          <SettingsRow
+            serverScoped
+            settingKeys={["guestSharingAutoApprovalDefaultMaxTurns"]}
+            title={gt("Default auto-approved turn limit")}
+            description={
+              <T>
+                Default number of auto-approved guest messages per trusted link (1 to 50) before
+                falling back to manual owner approval.
+              </T>
+            }
+            resetAction={
+              turnsDifferFromDefault ? (
+                <SettingResetButton
+                  ariaLabel={gt("Reset default auto-approved turn limit")}
+                  onClick={() =>
+                    updateSettings({
+                      guestSharingAutoApprovalDefaultMaxTurns:
+                        DEFAULT_SERVER_SETTINGS.guestSharingAutoApprovalDefaultMaxTurns,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <NumberField
+                value={mixedMaxTurns ? null : currentMaxTurns}
+                min={GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS}
+                max={GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS}
+                step={1}
+                onValueCommitted={(value) => {
+                  if (
+                    value === null ||
+                    !Number.isInteger(value) ||
+                    (!mixedMaxTurns && value === currentMaxTurns)
+                  ) {
+                    return;
+                  }
+                  if (
+                    value < GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS ||
+                    value > GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS
+                  ) {
+                    return;
+                  }
+                  updateSettings({ guestSharingAutoApprovalDefaultMaxTurns: value });
+                }}
+              >
+                <NumberFieldGroup className="w-24">
+                  <NumberFieldInput
+                    aria-label={gt("Default auto-approved turn limit")}
+                    placeholder={mixedMaxTurns ? gt("Mixed") : undefined}
+                    onKeyDown={commitNumberFieldOnEnter}
+                  />
+                </NumberFieldGroup>
+              </NumberField>
+            }
+          />
+          <SettingsRow
+            serverScoped
+            settingKeys={["guestSharingAutoApprovalMaxRuntimeMode"]}
+            title={gt("Auto-approval permission ceiling")}
+            description={
+              currentMaxMode === "full-access" ? (
+                <T>
+                  Warning: Full access lets trusted guest messages execute commands without prompts.
+                </T>
+              ) : (
+                <T>
+                  Threads running in a higher permission mode than this ceiling pause auto-approval
+                  and require manual owner approval.
+                </T>
+              )
+            }
+            resetAction={
+              modeDiffersFromDefault ? (
+                <SettingResetButton
+                  ariaLabel={gt("Reset auto-approval permission ceiling")}
+                  onClick={() =>
+                    updateSettings({
+                      guestSharingAutoApprovalMaxRuntimeMode:
+                        DEFAULT_SERVER_SETTINGS.guestSharingAutoApprovalMaxRuntimeMode,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Select<RuntimeMode>
+                value={mixedMaxMode ? null : currentMaxMode}
+                onValueChange={(value) => {
+                  if (value !== null) {
+                    updateSettings({ guestSharingAutoApprovalMaxRuntimeMode: value });
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full sm:w-44"
+                  aria-label={gt("Auto-approval permission ceiling")}
+                >
+                  <SelectValue>
+                    {(value: RuntimeMode | null) =>
+                      value ? m(runtimeModeConfig[value].label) : gt("Mixed")
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {runtimeModeOptions.map((mode) => (
+                    <SelectItem key={mode} value={mode}>
+                      {m(runtimeModeConfig[mode].label)}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
+        </>
+      ) : null}
+    </>
   );
 }
 

@@ -1,9 +1,14 @@
 import * as Schema from "effect/Schema";
 
 import { GuestShareId, IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
-import { ThreadGuestMessage } from "./guestShare.ts";
+import {
+  GuestShareApprovalPolicy,
+  GuestShareAutoApprovalStatus,
+  ThreadGuestMessage,
+} from "./guestShare.ts";
 import { OrchestrationV2ThreadStreamItem } from "./orchestrationV2.ts";
 import { ProviderDriverKind } from "./providerInstance.ts";
+import { RuntimeMode } from "./providerPolicy.ts";
 
 // This lives apart from guestShare.ts because orchestrationV2.ts imports that file.
 
@@ -26,6 +31,11 @@ export const GuestShareView = Schema.Struct({
   expiresAt: IsoDateTime,
   messages: Schema.Array(ThreadGuestMessage),
   model: GuestThreadModel,
+  approvalPolicy: Schema.optional(GuestShareApprovalPolicy),
+  autoApprovalStatus: Schema.optional(GuestShareAutoApprovalStatus),
+  maxAutoApprovedTurns: Schema.optional(Schema.Int),
+  autoApprovedTurnsUsed: Schema.optional(Schema.Int),
+  maxRuntimeMode: Schema.optional(RuntimeMode),
 });
 export type GuestShareView = typeof GuestShareView.Type;
 

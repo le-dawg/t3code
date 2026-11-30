@@ -1,13 +1,18 @@
 import {
+  clampGuestRuntimeMode,
   type ChatAttachment,
   ChatAttachmentId,
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
+  GUEST_PASSPHRASE_LOCKOUT_MS,
+  GUEST_PASSPHRASE_MAX_ATTEMPTS,
   GUEST_SHARE_TTL_MS,
   GuestMessageId,
   GuestShareCreateError,
   type GuestShareCreateInput,
   type GuestShareCreateResult,
   GuestShareId,
+  type GuestSharePolicy,
   type GuestRedeemRequest,
   type GuestStreamEvent,
   type GuestSubmitRequest,
@@ -17,10 +22,12 @@ import {
   type OrchestrationV2GetTurnItemResult,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2TurnItem,
+  ProjectId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
 import { chatMarkdownImageSources } from "@t3tools/shared/markdownPipeline";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -36,6 +43,7 @@ import * as Stream from "effect/Stream";
 
 import { base64UrlDecodeUtf8, base64UrlEncode, timingSafeEqualBase64Url } from "../auth/utils.ts";
 import * as PayloadSigner from "../auth/PayloadSigner.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import {
   attachmentFileExtension,
   createAttachmentId,
@@ -67,6 +75,11 @@ import {
   matchesImageSignature,
   repliesShowImage,
 } from "./guestAttachments.ts";
+import {
+  guestPassphraseSecretName,
+  hashGuestPassphrase,
+  verifyGuestPassphrase,
+} from "./passphrase.ts";
 
 const SIGNING_SECRET_NAME = "guest-share-signing-key";
 const SHARE_ID_BYTES = 16;
@@ -82,6 +95,10 @@ const ACCESS_RECHECK_INTERVAL = Duration.seconds(30);
 const GUEST_ACCESS_MESSAGES = {
   ...GUEST_FAILURE,
   invalid: "This guest link is not valid.",
+  passphrase_required: "This guest link requires a passphrase.",
+  invalid_passphrase: "Incorrect passphrase. Please try again.",
+  passphrase_rate_limited:
+    "Too many incorrect passphrase attempts. Wait a few minutes before trying again.",
   stale_page: "This page is for an older guest link. Reload it to continue.",
   unavailable: "This item is not available.",
   rejected: "The owner's server rejected this request.",
@@ -100,6 +117,9 @@ export class GuestShareAccessError extends Schema.TaggedError<GuestShareAccessEr
       "invalid",
       "inactive",
       "used",
+      "passphrase_required",
+      "invalid_passphrase",
+      "passphrase_rate_limited",
       "busy",
       "stale_page",
       "unavailable",
@@ -209,6 +229,7 @@ const threadOf = (event: OrchestrationV2DomainEvent): OrchestrationV2AppThread |
   switch (event.type) {
     case "thread.guest-share-updated":
     case "thread.metadata-updated":
+    case "thread.runtime-mode-updated":
     case "thread.model-selection-updated":
     case "thread.provider-switched":
       return event.payload;
@@ -238,7 +259,25 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const analytics = yield* AnalyticsService.AnalyticsService;
   const documents = yield* DocumentText.DocumentText;
+  const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const signer = yield* PayloadSigner.make(SIGNING_SECRET_NAME);
+  const MAX_LOCKOUT_ENTRIES = 1024;
+  const passphraseAttempts = new Map<
+    GuestShareId,
+    { readonly failures: number; readonly lockedUntilMs: number | null }
+  >();
+  const recordFailedPassphraseAttempt = (shareId: GuestShareId, nowMs: number) => {
+    const existing = passphraseAttempts.get(shareId);
+    const failures =
+      existing !== undefined && existing.lockedUntilMs === null ? existing.failures + 1 : 1;
+    const lockedUntilMs =
+      failures >= GUEST_PASSPHRASE_MAX_ATTEMPTS ? nowMs + GUEST_PASSPHRASE_LOCKOUT_MS : null;
+    if (!passphraseAttempts.has(shareId) && passphraseAttempts.size >= MAX_LOCKOUT_ENTRIES) {
+      const oldestKey = passphraseAttempts.keys().next().value;
+      if (oldestKey !== undefined) passphraseAttempts.delete(oldestKey);
+    }
+    passphraseAttempts.set(shareId, { failures, lockedUntilMs });
+  };
   /** A truncated HMAC keeps invite links short. 128 bits is still far beyond guessing range. */
   const inviteSignature = (shareId: string) =>
     signer.sign(`guest-invite:${shareId}`).pipe(
@@ -294,9 +333,13 @@ const make = Effect.gen(function* () {
     Effect.map((facts) => facts?.hostname ?? null),
   );
   // A beta: while it is off, no link opens and every guest request is refused.
-  const sharingEnabled = serverSettings.getSettings.pipe(
+  const rawSettingsFor = serverSettings.getSettings.pipe(
+    Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
+  );
+  const resolvedSettingsFor = (projectId: ProjectId | null) =>
+    Effect.map(rawSettingsFor, (settings) => resolveProjectSettings(settings, projectId).settings);
+  const sharingEnabled = rawSettingsFor.pipe(
     Effect.map((settings) => settings.guestSharingEnabled),
-    Effect.orElseSucceed(() => false),
   );
 
   const dispatchGuestCommand = (
@@ -354,7 +397,49 @@ const make = Effect.gen(function* () {
     if (host === null) {
       return yield* new GuestShareCreateError({ reason: "connect_unavailable" });
     }
+    const previousThread = yield* orchestrator.getThreadRecords(input.threadId, []).pipe(
+      Effect.map((result) => result.thread),
+      Effect.mapError(() => new GuestShareCreateError({ reason: "thread_unavailable" })),
+    );
+    const resolved = yield* resolvedSettingsFor(previousThread.projectId);
+    if (!resolved.guestSharingEnabled) {
+      return yield* new GuestShareCreateError({ reason: "disabled" });
+    }
+    const requestedApprovalPolicy = input.approvalPolicy ?? "manual";
+    if (requestedApprovalPolicy === "trusted_auto" && !resolved.guestSharingAutoApprovalEnabled) {
+      return yield* new GuestShareCreateError({ reason: "auto_approval_disabled" });
+    }
+    const policy: GuestSharePolicy | undefined =
+      input.approvalPolicy === undefined &&
+      input.maxAutoApprovedTurns === undefined &&
+      input.maxRuntimeMode === undefined
+        ? undefined
+        : {
+            approvalPolicy: requestedApprovalPolicy,
+            maxAutoApprovedTurns:
+              input.maxAutoApprovedTurns ?? resolved.guestSharingAutoApprovalDefaultMaxTurns,
+            autoApprovedTurnsUsed: 0,
+            maxRuntimeMode: clampGuestRuntimeMode(
+              input.maxRuntimeMode ?? resolved.guestSharingAutoApprovalMaxRuntimeMode,
+              resolved.guestSharingAutoApprovalMaxRuntimeMode,
+            ),
+          };
     const shareId = GuestShareId.make(base64UrlEncode(yield* random.randomBytes(SHARE_ID_BYTES)));
+    const passphraseSecretName =
+      input.passphrase === undefined ? null : guestPassphraseSecretName(shareId);
+    if (passphraseSecretName !== null && input.passphrase !== undefined) {
+      const verifierBytes = yield* hashGuestPassphrase(input.passphrase).pipe(
+        Effect.provideService(SecureRandom.SecureRandom, random),
+        Effect.mapError(() => new GuestShareCreateError({ reason: "read_failed" })),
+      );
+      yield* secretStore
+        .set(passphraseSecretName, verifierBytes)
+        .pipe(Effect.mapError(() => new GuestShareCreateError({ reason: "read_failed" })));
+    }
+    const removeCurrentPassphrase =
+      passphraseSecretName === null
+        ? Effect.void
+        : secretStore.remove(passphraseSecretName).pipe(Effect.ignore);
     const now = yield* DateTime.now;
     const expiresAt = DateTime.formatIso(DateTime.add(now, { milliseconds: GUEST_SHARE_TTL_MS }));
     yield* orchestrator
@@ -365,13 +450,28 @@ const make = Effect.gen(function* () {
         shareId,
         host,
         expiresAt,
+        ...(policy === undefined ? {} : { policy }),
+        ...(passphraseSecretName === null ? {} : { requiresPassphrase: true }),
       })
-      .pipe(Effect.mapError(() => new GuestShareCreateError({ reason: "thread_unavailable" })));
-    const { thread } = yield* orchestrator
-      .getThreadRecords(input.threadId, [])
-      .pipe(Effect.mapError(() => new GuestShareCreateError({ reason: "read_failed" })));
+      .pipe(
+        Effect.onError(() => removeCurrentPassphrase),
+        Effect.mapError(() => new GuestShareCreateError({ reason: "thread_unavailable" })),
+      );
+    const { thread } = yield* orchestrator.getThreadRecords(input.threadId, []).pipe(
+      Effect.onError(() => removeCurrentPassphrase),
+      Effect.mapError(() => new GuestShareCreateError({ reason: "read_failed" })),
+    );
     if (!thread.guestShare || thread.guestShare.id !== shareId) {
+      yield* removeCurrentPassphrase;
       return yield* new GuestShareCreateError({ reason: "changed" });
+    }
+    if (
+      previousThread.guestShare?.requiresPassphrase === true &&
+      previousThread.guestShare.id !== shareId
+    ) {
+      yield* secretStore
+        .remove(guestPassphraseSecretName(previousThread.guestShare.id))
+        .pipe(Effect.ignore);
     }
     const credential = yield* signInvite(shareId);
     return { url: `https://${host}/guest#${credential}`, share: thread.guestShare };
@@ -379,6 +479,33 @@ const make = Effect.gen(function* () {
 
   const redeem = Effect.fn("GuestShareService.redeem")(function* (request: GuestRedeemRequest) {
     const { thread, share } = yield* authorize(request.credential, "invite");
+    if (share.guestName !== null) {
+      return yield* new GuestShareAccessError({ reason: "used" });
+    }
+    if (share.requiresPassphrase === true) {
+      if (request.passphrase === undefined || request.passphrase.trim().length === 0) {
+        return yield* new GuestShareAccessError({ reason: "passphrase_required" });
+      }
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const attemptState = passphraseAttempts.get(share.id);
+      if (attemptState?.lockedUntilMs !== null && attemptState?.lockedUntilMs !== undefined) {
+        if (nowMs < attemptState.lockedUntilMs) {
+          return yield* new GuestShareAccessError({ reason: "passphrase_rate_limited" });
+        }
+        passphraseAttempts.delete(share.id);
+      }
+      const verifierBytes = yield* secretStore
+        .get(guestPassphraseSecretName(share.id))
+        .pipe(Effect.mapError(() => new GuestShareAccessError({ reason: "invalid_passphrase" })));
+      if (
+        Option.isNone(verifierBytes) ||
+        !(yield* verifyGuestPassphrase(request.passphrase, verifierBytes.value))
+      ) {
+        recordFailedPassphraseAttempt(share.id, nowMs);
+        return yield* new GuestShareAccessError({ reason: "invalid_passphrase" });
+      }
+      passphraseAttempts.delete(share.id);
+    }
     yield* dispatchGuestCommand({
       type: "thread.guest-share.redeem",
       commandId: yield* commandId("redeem"),
@@ -386,6 +513,9 @@ const make = Effect.gen(function* () {
       shareId: share.id,
       guestName: request.name,
     });
+    if (share.requiresPassphrase === true) {
+      yield* secretStore.remove(guestPassphraseSecretName(share.id)).pipe(Effect.ignore);
+    }
     // Guests have no client connection, so their events carry no surface.
     yield* analytics.record("feature.used", { feature: "guest_share.join" });
     const token = yield* signSession({ kind: "session", threadId: thread.id, shareId: share.id });
@@ -475,17 +605,28 @@ const make = Effect.gen(function* () {
       return yield* new GuestShareAccessError({ reason: "empty" });
     }
     const attachments = yield* storeUploads(thread.id, uploads);
+    const guestMessageId = GuestMessageId.make(yield* random.uuidV4());
     yield* dispatchGuestCommand({
       type: "thread.guest-message.submit",
       commandId: yield* commandId("submit"),
       threadId: thread.id,
       shareId: share.id,
-      guestMessageId: GuestMessageId.make(yield* random.uuidV4()),
+      guestMessageId,
       text: request.text,
       ...(attachments.length === 0 ? {} : { attachments }),
     }).pipe(Effect.onError(() => removeStored(attachments)));
+    const afterThread = yield* orchestrator.getThreadRecords(thread.id, []).pipe(
+      Effect.map((result) => result.thread),
+      Effect.orElseSucceed(() => null),
+    );
+    const submittedMessage = afterThread?.guestShare?.messages.find(
+      (candidate) => candidate.id === guestMessageId,
+    );
     yield* analytics.record("feature.used", {
-      feature: "guest_message.submit",
+      feature:
+        submittedMessage?.autoApproved === true
+          ? "guest_message.auto_approved"
+          : "guest_message.submit",
       variant: attachments.length === 0 ? "text_only" : "with_files",
     });
   });
@@ -559,9 +700,17 @@ const make = Effect.gen(function* () {
     }
     // Read once; a provider configured mid-share shows after the guest reconnects.
     const providers = yield* providerRegistry.getProviders;
-    const viewOf = (current: OrchestrationV2AppThread) =>
-      guestShareView(current, guestThreadModel(current.modelSelection, providers));
-    const initialView = viewOf(snapshot.projection.thread);
+    const viewFor = (current: OrchestrationV2AppThread) =>
+      resolvedSettingsFor(current.projectId).pipe(
+        Effect.map((settings) =>
+          guestShareView(current, guestThreadModel(current.modelSelection, providers), {
+            autoApprovalEnabled:
+              settings.guestSharingEnabled && settings.guestSharingAutoApprovalEnabled,
+            maxRuntimeMode: settings.guestSharingAutoApprovalMaxRuntimeMode,
+          }),
+        ),
+      );
+    const initialView = yield* viewFor(snapshot.projection.thread);
     if (initialView === null) return yield* inactive;
 
     const ended: GuestStreamEvent = { type: "ended" };
@@ -573,22 +722,26 @@ const make = Effect.gen(function* () {
         // Ending the source here flushes what the coalescer holds, so `ended` is not held back.
         Stream.takeUntil((item) => endsShare(item.event)),
         coalesceThreadLiveStream,
-        Stream.map((item): ReadonlyArray<GuestStreamEvent> => {
-          if (item.kind !== "event") return [];
-          if (endsShare(item.event)) return [ended];
+        Stream.mapEffect((item): Effect.Effect<ReadonlyArray<GuestStreamEvent>> => {
+          if (item.kind !== "event") return Effect.succeed([]);
+          if (endsShare(item.event)) return Effect.succeed([ended]);
           if (item.event.type === "turn-item.updated") rememberSent(share.id, [item.event.payload]);
           const shown =
             item.event.type === "turn-item.updated"
               ? { ...item, event: { ...item.event, payload: withoutFileText(item.event.payload) } }
               : item;
           const updated = threadOf(item.event);
-          const view = updated === null ? null : viewOf(updated);
-          return view === null
-            ? [{ type: "thread", item: shown }]
-            : [
-                { type: "thread", item: shown },
-                { type: "view", view },
-              ];
+          if (updated === null) return Effect.succeed([{ type: "thread", item: shown }]);
+          return viewFor(updated).pipe(
+            Effect.map((view) =>
+              view === null
+                ? [{ type: "thread", item: shown }]
+                : [
+                    { type: "thread", item: shown },
+                    { type: "view", view },
+                  ],
+            ),
+          );
         }),
         Stream.flattenIterable,
         // A failed read closes the response without `ended`: the browser reconnects, and

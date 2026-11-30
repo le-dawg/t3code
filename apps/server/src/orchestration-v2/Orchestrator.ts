@@ -81,6 +81,7 @@ import {
   RunId,
   RUN_STOPPED_BY_USER_REASON,
   RuntimeMode,
+  computeGuestShareAutoApprovalStatus,
   ThreadLinkedPullRequest,
   ThreadId,
   TurnItemId,
@@ -88,6 +89,7 @@ import {
   managedRuntimeModeCeilingMessage,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
@@ -16491,6 +16493,146 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return parentRunId;
   });
 
+  const dispatchGuestMessageSubmit = Effect.fn("orchestrationV2.dispatch.guestMessageSubmit")(
+    function* (
+      command: Extract<
+        OrchestrationV2ServerCommand,
+        { readonly type: "thread.guest-message.submit" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ) {
+      const projection = yield* projectionStore
+        .getThreadRecords(command.threadId, [])
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const thread = projection.thread;
+      const now = yield* DateTime.now;
+      const submitted =
+        thread.deletedAt !== null
+          ? Result.fail(`Thread ${command.threadId} is deleted.`)
+          : decideGuestShareCommand({
+              thread,
+              command,
+              now,
+            });
+      if (Result.isFailure(submitted)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: submitted.failure,
+        });
+      }
+      if (submitted.success === thread) return undefined;
+
+      const rawSettings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+      const resolved = resolveProjectSettings(rawSettings, submitted.success.projectId).settings;
+      const autoStatus =
+        submitted.success.guestShare === null ||
+        submitted.success.guestShare === undefined ||
+        submitted.success.handoff?.state === "departing" ||
+        submitted.success.handoff?.state === "departed"
+          ? "manual"
+          : computeGuestShareAutoApprovalStatus({
+              share: submitted.success.guestShare,
+              threadRuntimeMode: submitted.success.runtimeMode,
+              autoApprovalEnabled:
+                resolved.guestSharingEnabled && resolved.guestSharingAutoApprovalEnabled,
+              globalMaxRuntimeMode: resolved.guestSharingAutoApprovalMaxRuntimeMode,
+            });
+
+      if (autoStatus === "active") {
+        const sent = decideGuestMessageSend({
+          thread: submitted.success,
+          guestMessageId: command.guestMessageId,
+          now,
+          autoApproved: true,
+        });
+        if (Result.isSuccess(sent)) {
+          const savedEvents = yield* Ref.get(events);
+          const savedEffects = yield* Ref.get(effects);
+          const ordinal =
+            (yield* projectionStore
+              .getMessageCount(command.threadId)
+              .pipe(mapDispatchError(command))) + 1;
+          const messageId = yield* idAllocator.allocate
+            .message({ threadId: command.threadId, ordinal })
+            .pipe(mapDispatchError(command));
+          const dispatched: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> =
+            {
+              type: "message.dispatch",
+              commandId: command.commandId,
+              threadId: command.threadId,
+              messageId,
+              text: sent.success.text,
+              attachments: [...(command.attachments ?? [])],
+              dispatchMode: { type: "queue_after_active" },
+              createdBy: "user",
+              creationSource: "server",
+              context: {
+                version: 1,
+                records: [],
+                guest: sent.success.guest,
+              },
+            };
+          const cancelResult = yield* Effect.gen(function* () {
+            yield* emit(
+              events,
+              command,
+            )({
+              type: "thread.guest-share-updated",
+              threadId: command.threadId,
+              providerInstanceId: thread.providerInstanceId,
+              occurredAt: now,
+              payload: sent.success.thread,
+            });
+            return yield* dispatchMessage(dispatched, events, effects);
+          }).pipe(
+            Effect.map((cancel) => ({ ok: true as const, cancel })),
+            Effect.catchTags({
+              OrchestratorDispatchError: () => Effect.succeed({ ok: false as const }),
+              OrchestratorCommandRejectedError: () => Effect.succeed({ ok: false as const }),
+              OrchestratorProviderAdapterError: () => Effect.succeed({ ok: false as const }),
+              OrchestratorThreadAboveModeLimitError: () => Effect.succeed({ ok: false as const }),
+            }),
+          );
+          if (cancelResult.ok) {
+            yield* releaseGuestAttachments(
+              command,
+              thread.guestShare,
+              sent.success.thread.guestShare,
+              effects,
+            );
+            return cancelResult.cancel;
+          }
+          yield* Ref.set(events, savedEvents);
+          yield* Ref.set(effects, savedEffects);
+        }
+      }
+
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.guest-share-updated",
+        threadId: command.threadId,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: now,
+        payload: submitted.success,
+      });
+      yield* releaseGuestAttachments(
+        command,
+        thread.guestShare,
+        submitted.success.guestShare,
+        effects,
+      );
+      return undefined;
+    },
+  );
+
   const dispatchUnsupported = (command: OrchestrationV2ServerCommand) =>
     Effect.fail(
       new OrchestratorDispatchError({
@@ -16747,9 +16889,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.guest-share.open":
       case "thread.guest-share.redeem":
       case "thread.guest-share.close":
-      case "thread.guest-message.submit":
       case "thread.guest-message.dismiss":
         yield* dispatchGuestShare(command, events, effects);
+        break;
+      case "thread.guest-message.submit":
+        cancelUnsettledEffects = yield* dispatchGuestMessageSubmit(command, events, effects);
         break;
       case "provider-session.detach":
         yield* dispatchProviderSessionDetach(command, events, effects);
@@ -16778,6 +16922,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : {
                 ...command,
                 text: guestSend.text,
+                attachments:
+                  command.attachments.length > 0 ? command.attachments : guestSend.attachments,
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);

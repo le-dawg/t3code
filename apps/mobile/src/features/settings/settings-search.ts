@@ -165,6 +165,9 @@ const SETTINGS_SEARCH_TERMS = {
   ],
   SettingsLabs: [
     msg("beta", { $context: "settings search keyword" }),
+    msg("guest links", { $context: "settings search keyword" }),
+    msg("auto approval", { $context: "settings search keyword" }),
+    msg("trusted guest links", { $context: "settings search keyword" }),
     msg("linked environments", { $context: "settings search keyword" }),
     msg("link machine", { $context: "settings search keyword" }),
     msg("fast worktree checkout", { $context: "settings search keyword" }),

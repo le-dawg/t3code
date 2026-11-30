@@ -76,6 +76,10 @@ vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
 vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
 vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: Slot }));
 vi.mock("../../components/ui/Dialog", () => ({}));
+vi.mock("../../components/ui/Notice", () => ({ Notice: () => null }));
+vi.mock("../../components/ui/NumberField", () => ({ NumberField: () => null }));
+vi.mock("../../components/ui/SecretTextInput", () => ({ SecretTextInput: () => null }));
+vi.mock("../../components/ui/SegmentedControl", () => ({ SegmentedControl: () => null }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: () => true }));
 

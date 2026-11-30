@@ -2,6 +2,7 @@ import { T, useGT, msg, useMessages } from "gt-react-native";
 import { Button } from "../../components/ui/Button";
 import {
   type AgentFeedbackMode,
+  AuthAccessWriteScope,
   AuthSettingsWriteScope,
   isManagedSettingPath,
   type ServerSettingsPatch,
@@ -47,6 +48,7 @@ export function SettingsLabsRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        <GuestLinksBetaSection />
         <MachineBetaSection
           title={gt("Linked environments")}
           icon="link"
@@ -411,6 +413,71 @@ function MachineBetaSection({
         })}
       </SettingsSection>
       <Text className="px-2 text-sm text-foreground-muted">{description}</Text>
+    </View>
+  );
+}
+
+function GuestLinksBetaSection() {
+  const gt = useGT();
+  const { environments } = useEnvironments();
+  const connected = environments.filter(
+    (environment) => environment.connection.phase === "connected",
+  );
+  const writable = useEnvironmentsWithScope(connected, AuthSettingsWriteScope);
+  const accessWritable = useEnvironmentsWithScope(connected, AuthAccessWriteScope);
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    label: "guest sharing beta update",
+    reportFailure: true,
+  });
+  if (connected.length === 0) return null;
+  return (
+    <View className="gap-3">
+      <SettingsSection title={gt("Beta: Guest links")}>
+        {connected.map((environment) => {
+          const policy = environment.serverConfig?.managedPolicy;
+          const guestEnabled = environment.serverConfig?.settings.guestSharingEnabled === true;
+          const autoEnabled =
+            environment.serverConfig?.settings.guestSharingAutoApprovalEnabled === true;
+          const managedConnect = isManagedSettingPath(policy, "connect");
+          const disabled = managedConnect || !writable.has(environment.environmentId);
+          const autoDisabled = managedConnect || !accessWritable.has(environment.environmentId);
+          return (
+            <View key={environment.environmentId}>
+              <SettingsSwitchRow
+                icon="person.2"
+                label={environment.label}
+                value={guestEnabled}
+                disabled={disabled}
+                onValueChange={(value) =>
+                  void updateSettings({
+                    environmentId: environment.environmentId,
+                    input: { patch: { guestSharingEnabled: value } },
+                  })
+                }
+              />
+              {guestEnabled ? (
+                <SettingsSwitchRow
+                  icon="checkmark.circle"
+                  label={gt("{name} · Auto-approval", { name: environment.label })}
+                  value={autoEnabled}
+                  disabled={autoDisabled}
+                  onValueChange={(value) =>
+                    void updateSettings({
+                      environmentId: environment.environmentId,
+                      input: { patch: { guestSharingAutoApprovalEnabled: value } },
+                    })
+                  }
+                />
+              ) : null}
+            </View>
+          );
+        })}
+      </SettingsSection>
+      <Text className="px-2 text-sm text-foreground-muted">
+        {gt(
+          "Share threads with browser guests and optionally allow trusted links to auto-approve messages up to a turn cap and permission ceiling.",
+        )}
+      </Text>
     </View>
   );
 }

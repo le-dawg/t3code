@@ -68,6 +68,7 @@ const adapter = {
   openSession: () => Effect.die("No provider process needed for guest shares"),
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 const layerDatabase = SqlitePersistence.layerMemory;
+const layerSharedServerSettings = ServerSettings.layerTest({ guestSharingEnabled: true });
 const layerOrchestration = Layer.mergeAll(
   layerDatabase,
   ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
@@ -75,7 +76,11 @@ const layerOrchestration = Layer.mergeAll(
   ProviderReplayHarness.layerWithRegistry(
     { name: "guest-share-service" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
-    { databaseLayer: layerDatabase, runEffectWorker: false },
+    {
+      databaseLayer: layerDatabase,
+      runEffectWorker: false,
+      serverSettingsLayer: layerSharedServerSettings.pipe(Layer.orDie),
+    },
   ),
 );
 
@@ -149,10 +154,10 @@ const layerTest = GuestShareService.layer.pipe(
     ),
   ),
   Layer.provide(layerProviders),
-  Layer.provideMerge(ServerSettings.layerTest({ guestSharingEnabled: true })),
+  Layer.provideMerge(layerSharedServerSettings),
   Layer.provide(layerConnect),
   Layer.provideMerge(layerAnalytics),
-  Layer.provide(ServerSecretStore.layer),
+  Layer.provideMerge(ServerSecretStore.layer),
   Layer.provide(DocumentText.layer),
   Layer.provideMerge(layerConfig),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -1515,3 +1520,211 @@ it.effect("keeps a connected guest's images while other shares come and go", () 
     assert.equal((yield* guestShares.media(next.token, shot)).mimeType, "image/png");
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
+
+it.layer(layerTest)("GuestShareService trusted auto-approval & passphrase", (it) => {
+  it.effect(
+    "enforces global & project opt-in, runtime ceiling, turn cap, attachments, and distinct attribution",
+    () =>
+      Effect.gen(function* () {
+        const guestShares = yield* GuestShareService.GuestShareService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const projectOne = ProjectId.make("project:guest-auto-1");
+        const projectTwo = ProjectId.make("project:guest-auto-2");
+        const threadOne = ThreadId.make("thread:guest-auto-1");
+        const threadTwo = ThreadId.make("thread:guest-auto-2");
+
+        yield* Ref.set(hostname, "env.t3.test");
+        for (const [tId, pId, runtimeMode] of [
+          [threadOne, projectOne, "auto-accept-edits"],
+          [threadTwo, projectTwo, "auto-accept-edits"],
+        ] as const) {
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${tId}`),
+            threadId: tId,
+            projectId: pId,
+            title: "Shared",
+            modelSelection: { instanceId, model: "gpt-5.1-codex" },
+            runtimeMode,
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+
+        const refused = yield* Effect.flip(
+          guestShares.create({ threadId: threadOne, approvalPolicy: "trusted_auto" }),
+        );
+        assert.equal(refused.reason, "auto_approval_disabled");
+
+        yield* settings.updateSettings({
+          projectSettingsOverrides: {
+            [projectOne]: {
+              guestSharingAutoApprovalEnabled: true,
+              guestSharingAutoApprovalDefaultMaxTurns: 2,
+              guestSharingAutoApprovalMaxRuntimeMode: "auto-accept-edits",
+            },
+          },
+        });
+        const stillRefusedOnProjectTwo = yield* Effect.flip(
+          guestShares.create({ threadId: threadTwo, approvalPolicy: "trusted_auto" }),
+        );
+        assert.equal(stillRefusedOnProjectTwo.reason, "auto_approval_disabled");
+
+        const created = yield* guestShares.create({
+          threadId: threadOne,
+          approvalPolicy: "trusted_auto",
+          maxRuntimeMode: "full-access",
+        });
+        assert.equal(created.share.policy?.approvalPolicy, "trusted_auto");
+        assert.equal(created.share.policy?.maxAutoApprovedTurns, 2);
+        assert.equal(created.share.policy?.maxRuntimeMode, "auto-accept-edits");
+
+        const credential = created.url.split("#")[1]!;
+        const { token: session, shareId } = yield* guestShares.redeem({ credential, name: "Sam" });
+
+        const tempDir = yield* fileSystem.makeTempDirectoryScoped();
+        const pngTemp = `${tempDir}/pic.png`;
+        const pngBytes = Uint8Array.from([
+          0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1,
+        ]);
+        yield* fileSystem.writeFile(pngTemp, pngBytes);
+        yield* guestShares.submit(session, { shareId, text: "First trusted turn" }, [
+          {
+            path: pngTemp,
+            name: "pic.png",
+            contentType: "image/png",
+          },
+        ]);
+
+        const afterFirst = yield* orchestrator.getThreadRecords(threadOne, ["messages", "runs"]);
+        assert.equal(afterFirst.runs.length, 1);
+        assert.equal(afterFirst.messages.length, 1);
+        assert.equal(afterFirst.messages[0]?.attachments?.length, 1);
+        assert.equal(afterFirst.messages[0]?.context?.guest?.autoApproved, true);
+        assert.isTrue(
+          afterFirst.messages[0]?.text.startsWith(
+            "Message from guest Sam (auto-approved via trusted guest link; not reviewed by the owner):\n\nFirst trusted turn",
+          ),
+        );
+        assert.equal(afterFirst.thread.guestShare?.policy?.autoApprovedTurnsUsed, 1);
+        assert.equal(afterFirst.thread.guestShare?.messages[0]?.autoApproved, true);
+
+        yield* orchestrator.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("mode:full"),
+          threadId: threadOne,
+          runtimeMode: "full-access",
+        });
+        yield* guestShares.submit(session, { shareId, text: "While full access" }, []);
+        const whileFull = yield* orchestrator.getThreadRecords(threadOne, ["runs"]);
+        assert.equal(whileFull.runs.length, 1);
+        const pendingFullMsg = whileFull.thread.guestShare?.messages.find(
+          (m) => m.text === "While full access",
+        );
+        assert.equal(pendingFullMsg?.status, "pending");
+        yield* orchestrator.dispatch({
+          type: "thread.guest-message.dismiss",
+          commandId: CommandId.make("dismiss:full"),
+          threadId: threadOne,
+          guestMessageId: pendingFullMsg!.id,
+        });
+
+        yield* orchestrator.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("mode:accept"),
+          threadId: threadOne,
+          runtimeMode: "auto-accept-edits",
+        });
+        yield* guestShares.submit(session, { shareId, text: "Second trusted turn" }, []);
+        yield* guestShares.submit(session, { shareId, text: "Third exceeds cap" }, []);
+
+        const afterCap = yield* orchestrator.getThreadRecords(threadOne, ["runs"]);
+        assert.equal(afterCap.runs.length, 2);
+        assert.equal(afterCap.thread.guestShare?.policy?.autoApprovedTurnsUsed, 2);
+        const thirdMsg = afterCap.thread.guestShare?.messages.find(
+          (m) => m.text === "Third exceeds cap",
+        );
+        assert.equal(thirdMsg?.status, "pending");
+      }),
+  );
+
+  it.effect(
+    "protects shares with salted scrypt passphrases, rate limits brute force, and hides verifiers",
+    () =>
+      Effect.gen(function* () {
+        const guestShares = yield* GuestShareService.GuestShareService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const secretStore = yield* ServerSecretStore.ServerSecretStore;
+        const pId = ProjectId.make("project:guest-passphrase");
+        const tId = ThreadId.make("thread:guest-passphrase");
+
+        yield* Ref.set(hostname, "env.t3.test");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create:passphrase"),
+          threadId: tId,
+          projectId: pId,
+          title: "Passphrase thread",
+          modelSelection: { instanceId, model: "gpt-5.1-codex" },
+          runtimeMode: "auto-accept-edits",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        const created = yield* guestShares.create({
+          threadId: tId,
+          passphrase: "correct horse battery staple",
+        });
+        assert.equal(created.share.requiresPassphrase, true);
+        assert.isFalse(JSON.stringify(created.share).includes("correct horse"));
+
+        const credential = created.url.split("#")[1]!;
+        const missingErr = yield* Effect.flip(guestShares.redeem({ credential, name: "Sam" }));
+        assert.equal(missingErr.reason, "passphrase_required");
+
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          const wrongErr = yield* Effect.flip(
+            guestShares.redeem({ credential, name: "Sam", passphrase: `wrong-${attempt}` }),
+          );
+          assert.equal(wrongErr.reason, "invalid_passphrase");
+        }
+
+        const rateLimited = yield* Effect.flip(
+          guestShares.redeem({
+            credential,
+            name: "Sam",
+            passphrase: "correct horse battery staple",
+          }),
+        );
+        assert.equal(rateLimited.reason, "passphrase_rate_limited");
+
+        yield* TestClock.adjust("6 minutes");
+        const redeemed = yield* guestShares.redeem({
+          credential,
+          name: "Sam",
+          passphrase: "correct horse battery staple",
+        });
+        assert.equal(redeemed.shareId, created.share.id);
+
+        const usedErr = yield* Effect.flip(
+          guestShares.redeem({
+            credential,
+            name: "Eve",
+            passphrase: "correct horse battery staple",
+          }),
+        );
+        assert.equal(usedErr.reason, "used");
+        const encodedName = `guest-share-passphrase-${Buffer.from(created.share.id, "utf8").toString("base64url")}`;
+        const residual = yield* secretStore.get(encodedName);
+        assert.equal(residual._tag, "None");
+      }),
+  );
+});

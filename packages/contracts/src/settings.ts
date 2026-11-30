@@ -37,6 +37,12 @@ import {
 import { ModelSelection } from "./modelSelection.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
+import {
+  GUEST_SHARE_AUTO_APPROVAL_DEFAULT_MAX_TURNS,
+  GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+  GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+  GUEST_SHARE_DEFAULT_MAX_RUNTIME_MODE,
+} from "./guestShare.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
 import {
   BrowserRecordingFrameRate,
@@ -1256,6 +1262,9 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "speechProjectCustomWords",
   "mcpServers",
   "disabledSkills",
+  "guestSharingAutoApprovalEnabled",
+  "guestSharingAutoApprovalDefaultMaxTurns",
+  "guestSharingAutoApprovalMaxRuntimeMode",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1300,6 +1309,16 @@ export const ProjectSettingsOverrides = Schema.Struct({
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
+  guestSharingAutoApprovalEnabled: Schema.optionalKey(Schema.Boolean),
+  guestSharingAutoApprovalDefaultMaxTurns: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isBetween({
+        minimum: GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+        maximum: GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+      }),
+    ),
+  ),
+  guestSharingAutoApprovalMaxRuntimeMode: Schema.optionalKey(RuntimeMode),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1549,6 +1568,21 @@ export const ServerSettings = Schema.Struct({
   hideTaggedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Beta: guest links for this machine's threads. Off refuses new links and pauses existing ones. */
   guestSharingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Beta: allow guest links with trusted auto-approval (bounded by turn cap and runtime ceiling). */
+  guestSharingAutoApprovalEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+  /** Default maximum auto-approved turns granted to new trusted guest links. */
+  guestSharingAutoApprovalDefaultMaxTurns: Schema.Int.check(
+    Schema.isBetween({
+      minimum: GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+      maximum: GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+    }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(GUEST_SHARE_AUTO_APPROVAL_DEFAULT_MAX_TURNS))),
+  /** Highest thread runtime mode permitted to auto-dispatch guest messages. */
+  guestSharingAutoApprovalMaxRuntimeMode: RuntimeMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(GUEST_SHARE_DEFAULT_MAX_RUNTIME_MODE)),
+  ),
   /**
    * Beta: links to the user's other machines, both ways. Off refuses new links, calls over links
    * and tasks on another machine; tasks already running there finish.
@@ -2000,6 +2034,16 @@ export const ServerSettingsPatch = Schema.Struct({
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
+  guestSharingAutoApprovalEnabled: Schema.optionalKey(Schema.Boolean),
+  guestSharingAutoApprovalDefaultMaxTurns: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isBetween({
+        minimum: GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+        maximum: GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+      }),
+    ),
+  ),
+  guestSharingAutoApprovalMaxRuntimeMode: Schema.optionalKey(RuntimeMode),
   linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
@@ -2109,7 +2153,13 @@ export function requiredScopesForServerSettingsPatch(
   let changesAccess = false;
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
-    if (key === "requireConnectDeviceApproval" || key === "enablePreviewTunnel") {
+    if (
+      key === "requireConnectDeviceApproval" ||
+      key === "enablePreviewTunnel" ||
+      key === "guestSharingAutoApprovalEnabled" ||
+      key === "guestSharingAutoApprovalDefaultMaxTurns" ||
+      key === "guestSharingAutoApprovalMaxRuntimeMode"
+    ) {
       changesAccess = true;
     } else if (
       key === "providers" ||
@@ -2138,6 +2188,16 @@ export function requiredScopesForServerSettingsPatch(
     )
   ) {
     changesProviders = true;
+  }
+  if (
+    Object.values(patch.projectSettingsOverrides ?? {}).some(
+      (entry) =>
+        entry?.guestSharingAutoApprovalEnabled !== undefined ||
+        entry?.guestSharingAutoApprovalDefaultMaxTurns !== undefined ||
+        entry?.guestSharingAutoApprovalMaxRuntimeMode !== undefined,
+    )
+  ) {
+    changesAccess = true;
   }
   return [
     ...(changesSettings || (!changesProviders && !changesAccess) ? [AuthSettingsWriteScope] : []),

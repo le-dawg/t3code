@@ -2468,7 +2468,10 @@ function renderFeedEntry(
             </Text>
           ) : null}
           {presentation.guestName !== undefined ? (
-            <GuestMessageName name={presentation.guestName} />
+            <GuestMessageName
+              name={presentation.guestName}
+              autoApproved={presentation.guestAutoApproved === true}
+            />
           ) : null}
           {mediaAttachments.length + pendingMedia.length > 0 ? (
             <View

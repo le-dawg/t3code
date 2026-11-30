@@ -308,6 +308,8 @@ export const GuestMessageAttribution = Schema.Struct({
   text: Schema.String.check(Schema.isMaxLength(GUEST_MESSAGE_MAX_LENGTH)),
   /** The link the guest used. Only that link's guest may load the message's files. */
   shareId: Schema.optional(GuestShareId),
+  /** True when auto-dispatched under a trusted guest link without owner confirmation. */
+  autoApproved: Schema.optional(Schema.Boolean),
 });
 export type GuestMessageAttribution = typeof GuestMessageAttribution.Type;
 

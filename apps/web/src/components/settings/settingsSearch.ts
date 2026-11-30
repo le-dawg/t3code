@@ -574,6 +574,17 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta share guest invite link teammate watch t3 connect tunnel")],
   },
   {
+    id: "guest-auto-approval",
+    title: msg("Guest auto-approval"),
+    to: "/settings/labs",
+    targetId: "guest-links",
+    searchTerms: [
+      msg(
+        "beta trusted guest links auto approve turn cap runtime mode ceiling permissions passphrase",
+      ),
+    ],
+  },
+  {
     id: "linked-environments-beta",
     title: msg("Linked environments"),
     to: "/settings/labs",
