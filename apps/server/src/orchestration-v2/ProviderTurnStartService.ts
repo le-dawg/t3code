@@ -1556,6 +1556,7 @@ export const layer: Layer.Layer<
           ...loadedProviderThread,
           contextUsage: handoffUsage,
         };
+        const messagesById = new Map(projection.messages.map((message) => [message.id, message]));
         const missedRuns = projection.runs.filter(
           (source) =>
             source.ordinal < run.ordinal &&
@@ -1563,7 +1564,8 @@ export const layer: Layer.Layer<
             (source.status === "failed" ||
               source.status === "interrupted" ||
               (source.status === "cancelled" && droppedAttemptIds.has(source.activeAttemptId))) &&
-            !deliveredAttemptIds.has(source.activeAttemptId),
+            !deliveredAttemptIds.has(source.activeAttemptId) &&
+            messagesById.get(source.userMessageId)?.context?.guest === undefined,
         );
         const missedRunIds = new Set(missedRuns.map((source) => source.id));
         return {
@@ -1601,7 +1603,10 @@ export const layer: Layer.Layer<
                   ...missedRunIds,
                 ])).filter((item) => item.runId !== null && missedRunIds.has(item.runId));
           const missedItems = missedHistory.filter(
-            (item) => !coveredItemIds.has(item.id) && historicalMessage(item) !== null,
+            (item) =>
+              !coveredItemIds.has(item.id) &&
+              historicalMessage(item) !== null &&
+              (item.type !== "user_message" || item.context?.guest === undefined),
           );
           // The resume fallback summary already covers every earlier run in order. A
           // retry copy after it would rank older missed requests as the newest history.
@@ -1643,6 +1648,7 @@ export const layer: Layer.Layer<
           }
           const attachments = missedHistory.flatMap((item) =>
             item.type === "user_message" &&
+            item.context?.guest === undefined &&
             item.runId !== null &&
             (runsById.get(item.runId)?.ordinal ?? 0) > lastPromptOrdinal
               ? item.attachments

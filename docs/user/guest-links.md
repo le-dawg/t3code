@@ -24,13 +24,13 @@ By default, guest links use **Manual owner approval**: each message a guest send
 
 You can also opt into bounded **Trusted auto-approval** across three tiers:
 
-1. **Global Labs setting** (**Settings → Labs → Guest auto-approval**): off by default. Enable it to configure the **Default auto-approved turn limit** (default `5`, bounded `1–50`) and the **Auto-approval permission ceiling** (default **Auto-accept edits**).
+1. **Global Labs setting** (**Settings → Labs → Guest auto-approval**): off by default. Enable it to configure the **Default auto-approved turn limit** (default `5`, bounded `1–50`) and the **Auto-approval permission ceiling** (default **Auto-accept edits**; **Full access** cannot be selected as a ceiling).
 2. **Project overrides** (**Settings → Labs** scoped to a project): override auto-approval enabled state, default turn limit, or permission ceiling per project while inheriting other settings from your environment.
 3. **Per-share link policy** (**Share with guest** dialog): choose **Manual approval** or **Trusted auto-approval** when creating a link, customize the turn budget, optionally set a **passphrase** required to redeem the link, and tighten the per-link permission ceiling.
 
 ### Security guardrails
 
-- **Permission ceiling enforcement**: Auto-dispatch is suppressed whenever the thread's runtime mode exceeds the configured ceiling (for example, if a thread is in **Full access** mode while the ceiling is **Auto-accept edits**). Messages submitted or starting while above the ceiling automatically fall back to manual owner approval.
+- **Permission ceiling enforcement**: Auto-dispatch is suppressed whenever the thread's runtime mode exceeds the configured ceiling (for example, if a thread is in **Full access** mode while the ceiling is **Auto-accept edits**). **Full access** is rejected as a selectable ceiling in settings and share schemas to ensure dangerous commands cannot run without manual confirmation. Messages submitted or starting while above the ceiling automatically fall back to manual owner approval.
 - **Turn budget enforcement**: Once `autoApprovedTurnsUsed` reaches the link's `maxAutoApprovedTurns` limit, additional guest messages fall back to manual owner approval.
 - **Passphrase protection**: Optional share passphrases are stored only as salted `scrypt` verifiers on the server (never included in thread projections or share links) and verified in constant time with attempt rate limiting when the guest redeems the link.
 - **Distinct prompt attribution**: Auto-approved messages are explicitly marked in agent prompt attribution and the timeline so the model knows the turn was auto-approved rather than sent directly by the owner.

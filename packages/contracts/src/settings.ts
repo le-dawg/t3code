@@ -42,6 +42,7 @@ import {
   GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
   GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
   GUEST_SHARE_DEFAULT_MAX_RUNTIME_MODE,
+  GuestAutoApprovalMaxRuntimeMode,
 } from "./guestShare.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
 import {
@@ -1318,7 +1319,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
       }),
     ),
   ),
-  guestSharingAutoApprovalMaxRuntimeMode: Schema.optionalKey(RuntimeMode),
+  guestSharingAutoApprovalMaxRuntimeMode: Schema.optionalKey(GuestAutoApprovalMaxRuntimeMode),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1580,7 +1581,7 @@ export const ServerSettings = Schema.Struct({
     }),
   ).pipe(Schema.withDecodingDefault(Effect.succeed(GUEST_SHARE_AUTO_APPROVAL_DEFAULT_MAX_TURNS))),
   /** Highest thread runtime mode permitted to auto-dispatch guest messages. */
-  guestSharingAutoApprovalMaxRuntimeMode: RuntimeMode.pipe(
+  guestSharingAutoApprovalMaxRuntimeMode: GuestAutoApprovalMaxRuntimeMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(GUEST_SHARE_DEFAULT_MAX_RUNTIME_MODE)),
   ),
   /**
@@ -1942,7 +1943,9 @@ export const ProjectSettingsOverridesPatch = keepUnknownOverrideKeys(
         ),
       ),
     ),
-    guestSharingAutoApprovalMaxRuntimeMode: Schema.optionalKey(Schema.NullOr(RuntimeMode)),
+    guestSharingAutoApprovalMaxRuntimeMode: Schema.optionalKey(
+      Schema.NullOr(GuestAutoApprovalMaxRuntimeMode),
+    ),
   }),
 );
 export type ProjectSettingsOverridesPatch = typeof ProjectSettingsOverridesPatch.Type;
@@ -2063,7 +2066,7 @@ export const ServerSettingsPatch = Schema.Struct({
       }),
     ),
   ),
-  guestSharingAutoApprovalMaxRuntimeMode: Schema.optionalKey(RuntimeMode),
+  guestSharingAutoApprovalMaxRuntimeMode: Schema.optionalKey(GuestAutoApprovalMaxRuntimeMode),
   linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),

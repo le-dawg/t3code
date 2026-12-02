@@ -369,9 +369,9 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   const writeSemaphore = yield* Semaphore.make(1);
   const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
 
-  const updateTestSettings = (
-    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
-  ): Effect.Effect<ServerSettings, ServerSettingsError> =>
+  const updateTestSettings = <E = never>(
+    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError | E>,
+  ): Effect.Effect<ServerSettings, ServerSettingsError | E> =>
     writeSemaphore.withPermits(1)(
       Ref.get(currentSettingsRef).pipe(
         Effect.flatMap(update),
@@ -386,8 +386,13 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
-    updateSettings: (patch, options) =>
-      updateTestSettings((currentSettings) =>
+    updateSettings: <E = never>(
+      patch: ServerSettingsPatch,
+      options?: {
+        readonly validate?: (current: ServerSettings) => Effect.Effect<void, E>;
+      },
+    ) =>
+      updateTestSettings<E>((currentSettings) =>
         Effect.gen(function* () {
           if (options?.validate) {
             yield* options.validate(currentSettings);
@@ -395,8 +400,14 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
           return applyServerSettingsPatch(currentSettings, patch);
         }),
       ),
-    updateProviderInstance: (mutation, patch = {}, options) =>
-      updateTestSettings((currentSettings) =>
+    updateProviderInstance: <E = never>(
+      mutation: ProviderInstanceMutation,
+      patch: ServerSettingsPatch = {},
+      options?: {
+        readonly validate?: (current: ServerSettings) => Effect.Effect<void, E>;
+      },
+    ) =>
+      updateTestSettings<E>((currentSettings) =>
         Effect.gen(function* () {
           if (options?.validate) {
             yield* options.validate(currentSettings);

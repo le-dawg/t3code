@@ -88,6 +88,12 @@ describe("Trusted guest share policy & backward compatibility", () => {
     expect(() =>
       decodeCreate({ threadId: ThreadId.make("t-1"), maxAutoApprovedTurns: 51 }),
     ).toThrow();
+    expect(() =>
+      decodeCreate({ threadId: ThreadId.make("t-1"), maxRuntimeMode: "full-access" as any }),
+    ).toThrow();
+    expect(() =>
+      decodeServerSettings({ guestSharingAutoApprovalMaxRuntimeMode: "full-access" as any }),
+    ).toThrow();
     expect(() => decodeCreate({ threadId: ThreadId.make("t-1"), passphrase: "  " })).toThrow();
 
     const settings = decodeServerSettings({});
@@ -167,7 +173,7 @@ describe("Trusted guest share policy & backward compatibility", () => {
     expect(
       requiredScopesForServerSettingsPatch({
         projectSettingsOverrides: {
-          [ProjectId.make("p-1")]: { guestSharingAutoApprovalMaxRuntimeMode: "full-access" },
+          [ProjectId.make("p-1")]: { guestSharingAutoApprovalMaxRuntimeMode: "auto" },
         },
       }),
     ).toContain(AuthAccessWriteScope);

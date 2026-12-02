@@ -4015,3 +4015,22 @@ it.effect("publishes edits made before the restored settings watch is registered
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect("propagates arbitrary validator error type through updateTestSettings", () =>
+  Effect.gen(function* () {
+    const service = yield* ServerSettingsModule.ServerSettingsService;
+    class CustomValidationError extends Schema.TaggedError<CustomValidationError>()(
+      "CustomValidationError",
+      { reason: Schema.String },
+    ) {}
+    const failure = yield* service
+      .updateSettings(
+        { guestSharingEnabled: true },
+        {
+          validate: () => Effect.fail(new CustomValidationError({ reason: "blocked" })),
+        },
+      )
+      .pipe(Effect.flip);
+    assert.instanceOf(failure, CustomValidationError);
+  }).pipe(Effect.provide(ServerSettingsModule.layerTest())),
+);

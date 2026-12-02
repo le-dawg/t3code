@@ -395,7 +395,7 @@ it.effect(
           approvalPolicy: "trusted_auto",
           maxAutoApprovedTurns: 1,
           autoApprovedTurnsUsed: 0,
-          maxRuntimeMode: "auto-accept-edits",
+          maxRuntimeMode: "approval-required",
         },
       });
       yield* orchestrator.dispatch({
@@ -420,12 +420,12 @@ it.effect(
       assert.equal(paused.runs.length, 0);
       assert.equal(paused.thread.guestShare?.messages[0]?.status, "pending");
 
-      // Lower mode to auto-accept-edits: next submit auto-dispatches and exhausts 1/1 budget.
+      // Lower mode to approval-required: next submit auto-dispatches and exhausts 1/1 budget.
       yield* orchestrator.dispatch({
         type: "thread.runtime-mode.set",
-        commandId: CommandId.make("set-accept"),
+        commandId: CommandId.make("set-approval"),
         threadId,
-        runtimeMode: "auto-accept-edits",
+        runtimeMode: "approval-required",
       });
       const msg2 = GuestMessageId.make("guest-msg-auto");
       yield* orchestrator.dispatch({
@@ -447,6 +447,7 @@ it.effect(
         autoSent.messages[0]?.text,
         "Message from guest Sam (auto-approved via trusted guest link; not reviewed by the owner):\n\nAuto turn 1",
       );
+      assert.equal(autoSent.messages[0]?.context?.guest?.maxRuntimeMode, "approval-required");
 
       // Next submit after budget exhausted stays pending and does not create a second run.
       const msg3 = GuestMessageId.make("guest-msg-over-cap");

@@ -31,7 +31,16 @@ export const GUEST_PENDING_ATTACHMENT_BYTES_LIMIT = 20 * 1024 * 1024;
 export const GUEST_SHARE_AUTO_APPROVAL_DEFAULT_MAX_TURNS = 5;
 export const GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS = 1;
 export const GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS = 50;
-export const GUEST_SHARE_DEFAULT_MAX_RUNTIME_MODE: RuntimeMode = "auto-accept-edits";
+
+export const GuestAutoApprovalMaxRuntimeMode = Schema.Literals([
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+]);
+export type GuestAutoApprovalMaxRuntimeMode = typeof GuestAutoApprovalMaxRuntimeMode.Type;
+
+export const GUEST_SHARE_DEFAULT_MAX_RUNTIME_MODE: GuestAutoApprovalMaxRuntimeMode =
+  "auto-accept-edits";
 export const GUEST_PASSPHRASE_MAX_LENGTH = 200;
 export const GUEST_PASSPHRASE_MAX_ATTEMPTS = 5;
 export const GUEST_PASSPHRASE_LOCKOUT_MS = 5 * 60 * 1000;
@@ -57,7 +66,7 @@ export const GuestSharePolicy = Schema.Struct({
     }),
   ),
   autoApprovedTurnsUsed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-  maxRuntimeMode: RuntimeMode,
+  maxRuntimeMode: GuestAutoApprovalMaxRuntimeMode,
 });
 export type GuestSharePolicy = typeof GuestSharePolicy.Type;
 
@@ -82,15 +91,18 @@ export function resolveGuestSharePolicy(
   return share?.policy ?? DEFAULT_GUEST_SHARE_POLICY;
 }
 
-export function clampGuestRuntimeMode(mode: RuntimeMode, ceiling: RuntimeMode): RuntimeMode {
-  return isRuntimeModeAbove(mode, ceiling) ? ceiling : mode;
+export function clampGuestRuntimeMode(
+  mode: RuntimeMode,
+  ceiling: GuestAutoApprovalMaxRuntimeMode,
+): GuestAutoApprovalMaxRuntimeMode {
+  return isRuntimeModeAbove(mode, ceiling) ? ceiling : (mode as GuestAutoApprovalMaxRuntimeMode);
 }
 
 export function computeGuestShareAutoApprovalStatus(input: {
   readonly share: { readonly policy?: GuestSharePolicy | undefined };
   readonly threadRuntimeMode: RuntimeMode;
   readonly autoApprovalEnabled: boolean;
-  readonly globalMaxRuntimeMode: RuntimeMode;
+  readonly globalMaxRuntimeMode: GuestAutoApprovalMaxRuntimeMode;
 }): GuestShareAutoApprovalStatus {
   const policy = resolveGuestSharePolicy(input.share);
   if (policy.approvalPolicy !== "trusted_auto") return "manual";
@@ -146,7 +158,7 @@ export const GuestShareCreateInput = Schema.Struct({
       }),
     ),
   ),
-  maxRuntimeMode: Schema.optional(RuntimeMode),
+  maxRuntimeMode: Schema.optional(GuestAutoApprovalMaxRuntimeMode),
   passphrase: Schema.optional(GuestPassphrase),
 });
 export type GuestShareCreateInput = typeof GuestShareCreateInput.Type;

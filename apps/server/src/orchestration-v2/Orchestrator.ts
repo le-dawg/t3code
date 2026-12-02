@@ -83,6 +83,7 @@ import {
   RuntimeMode,
   clampGuestRuntimeMode,
   computeGuestShareAutoApprovalStatus,
+  resolveGuestSharePolicy,
   ThreadLinkedPullRequest,
   ThreadId,
   TurnItemId,
@@ -16602,12 +16603,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             });
 
       if (autoStatus === "active") {
+        const effectiveMaxRuntimeMode = clampGuestRuntimeMode(
+          resolveGuestSharePolicy(submitted.success.guestShare).maxRuntimeMode,
+          globalMaxRuntimeMode,
+        );
         const sent = decideGuestMessageSend({
           thread: submitted.success,
           guestMessageId: command.guestMessageId,
           now,
           autoApproved: true,
-          maxRuntimeMode: globalMaxRuntimeMode,
+          maxRuntimeMode: effectiveMaxRuntimeMode,
         });
         if (Result.isSuccess(sent)) {
           const savedEvents = yield* Ref.get(events);
