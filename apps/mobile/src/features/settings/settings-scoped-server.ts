@@ -1,4 +1,5 @@
 import {
+  ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS,
   isManagedSettingPath,
   isNullableProjectSettingsOverride,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
@@ -88,12 +89,21 @@ export function planMobileScopedSettingsPatch(
     const current =
       target.environment.serverConfig.settings.projectSettingsOverrides[target.projectId] ?? {};
     const next: Record<string, unknown> = { ...current };
+    for (const key of ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS) {
+      if (!(key in patch)) {
+        delete next[key];
+      }
+    }
     for (const [key, value] of Object.entries(patch)) {
       if (
         value === null &&
         !isNullableProjectSettingsOverride(key as ProjectScopedServerSettingKey)
       ) {
-        delete next[key];
+        if (ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS.includes(key as any)) {
+          next[key] = null;
+        } else {
+          delete next[key];
+        }
       } else {
         next[key] = value;
       }

@@ -454,10 +454,11 @@ const make = Effect.gen(function* () {
             ),
           };
     const shareId = GuestShareId.make(base64UrlEncode(yield* random.randomBytes(SHARE_ID_BYTES)));
-    const passphraseSecretName =
-      input.passphrase === undefined ? null : guestPassphraseSecretName(shareId);
-    if (passphraseSecretName !== null && input.passphrase !== undefined) {
-      const verifierBytes = yield* hashGuestPassphrase(input.passphrase).pipe(
+    const trimmedPassphrase = input.passphrase?.trim();
+    const hasPassphrase = trimmedPassphrase !== undefined && trimmedPassphrase.length > 0;
+    const passphraseSecretName = hasPassphrase ? guestPassphraseSecretName(shareId) : null;
+    if (passphraseSecretName !== null && trimmedPassphrase !== undefined) {
+      const verifierBytes = yield* hashGuestPassphrase(trimmedPassphrase).pipe(
         Effect.provideService(SecureRandom.SecureRandom, random),
         Effect.mapError(() => new GuestShareCreateError({ reason: "read_failed" })),
       );

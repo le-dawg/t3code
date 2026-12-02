@@ -1,5 +1,6 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
+  ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS,
   ClientSettingsSchema,
   type ClientSettingsPatch,
   type EnvironmentId,
@@ -324,6 +325,11 @@ export function planScopedSettingsPatch(
               // value.
               const effective = resolveProjectSettings(settings, projectId).settings;
               const next: Record<string, unknown> = { ...current };
+              for (const key of ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS) {
+                if (!(key in serverPatch)) {
+                  delete next[key];
+                }
+              }
               for (const [key, value] of Object.entries<unknown>(serverPatch)) {
                 if (key === "worktreeCleanup" && serverPatch.worktreeCleanup?.mode === "custom") {
                   next[key] = {
@@ -340,7 +346,11 @@ export function planScopedSettingsPatch(
                   value === null &&
                   !isNullableProjectSettingsOverride(key as ProjectScopedServerSettingKey)
                 ) {
-                  delete next[key];
+                  if (ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS.includes(key as any)) {
+                    next[key] = null;
+                  } else {
+                    delete next[key];
+                  }
                   continue;
                 }
                 const base: unknown = effective[key as keyof ServerSettings];
