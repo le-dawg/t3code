@@ -4893,6 +4893,7 @@
   "62570d4bfe4ab517": "Manual",
   "cb9f73266b54438a": "Trusted auto",
   "62428d92dfc68950": "Auto-approved turns",
+  "0bbb99cd42a4fbf0": "Permission ceiling",
   "c02306a03d4a4eda": "Thread permission mode exceeds the auto-approval ceiling. Messages will wait for manual approval.",
   "545f620b23115dd4": "Optional passphrase",
   "0639f2b385bf3047": "Passphrase (optional)",

@@ -716,6 +716,17 @@ export const layerExecutor: Layer.Layer<
               ),
             );
           }
+          case "guest-passphrase.cleanup":
+            return resourceCleanup.cleanupGuestPassphrase(effect.request.shareId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
           case "thread-content.purge":
             return projectionMaintenance.purgeDeletedThread(effect.threadId).pipe(
               Effect.asVoid,

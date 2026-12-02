@@ -2,6 +2,7 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  GuestShareId,
   MessageId,
   ModelSelection,
   NodeId,
@@ -131,6 +132,10 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     skipReferenced: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
+    type: Schema.Literal("guest-passphrase.cleanup"),
+    shareId: GuestShareId,
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread-content.purge"),
   }),
   Schema.Struct({
@@ -156,6 +161,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "terminal.cleanup",
   "preview.cleanup",
   "attachment.cleanup",
+  "guest-passphrase.cleanup",
   "thread-content.purge",
   "thread-title.generate",
   "delegated-tasks.stop",

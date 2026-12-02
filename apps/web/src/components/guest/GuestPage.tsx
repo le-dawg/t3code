@@ -2,6 +2,7 @@ import {
   GUEST_MESSAGE_MAX_LENGTH,
   GUEST_HISTORY_ROUTE,
   GUEST_NAME_MAX_LENGTH,
+  GUEST_PASSPHRASE_MAX_LENGTH,
   GUEST_ROUTE_PREFIX,
   GUEST_SHARE_PARAM,
   GuestMessageId,
@@ -377,10 +378,11 @@ function NameForm({
     if (trimmed === "" || submitting) return;
     setSubmitting(true);
     setError(null);
+    const trimmedPassphrase = passphrase.trim();
     const failure = await postGuest("redeem", {
       credential,
       name: trimmed,
-      ...(passphrase.trim().length > 0 ? { passphrase } : {}),
+      ...(trimmedPassphrase.length > 0 ? { passphrase: trimmedPassphrase } : {}),
     });
     setSubmitting(false);
     if (failure === null) {
@@ -420,6 +422,7 @@ function NameForm({
             type="password"
             autoFocus
             autoComplete="current-password"
+            maxLength={GUEST_PASSPHRASE_MAX_LENGTH}
             value={passphrase}
             onChange={(event) => setPassphrase(event.target.value)}
           />

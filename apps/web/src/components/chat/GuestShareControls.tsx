@@ -162,7 +162,7 @@ function GuestShareDialog({
               maxRuntimeMode: effectiveCeiling,
             }
           : {}),
-        ...(trimmedPassphrase.length > 0 ? { passphrase } : {}),
+        ...(trimmedPassphrase.length > 0 ? { passphrase: trimmedPassphrase } : {}),
       },
     });
     if (result._tag === "Success") {

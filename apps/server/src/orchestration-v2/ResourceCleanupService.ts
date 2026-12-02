@@ -1,14 +1,17 @@
-import { ThreadId } from "@t3tools/contracts";
+import { type GuestShareId, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../attachmentStore.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import { guestPassphraseSecretName } from "../guest/passphrase.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
@@ -16,7 +19,14 @@ import * as TerminalManager from "../terminal/Manager.ts";
 export class ResourceCleanupError extends Schema.TaggedError<ResourceCleanupError>()(
   "ResourceCleanupError",
   {
-    operation: Schema.Literals(["terminal", "preview", "device", "attachment", "scheduled-tasks"]),
+    operation: Schema.Literals([
+      "terminal",
+      "preview",
+      "device",
+      "attachment",
+      "guest-passphrase",
+      "scheduled-tasks",
+    ]),
     threadId: Schema.optional(Schema.String),
     attachmentId: Schema.optional(Schema.String),
     cause: Schema.Defect(),
@@ -32,6 +42,9 @@ export class ResourceCleanupService extends Context.Reference<{
   readonly cleanupAttachments: (
     attachmentIds: ReadonlyArray<string>,
   ) => Effect.Effect<void, ResourceCleanupError>;
+  readonly cleanupGuestPassphrase: (
+    shareId: GuestShareId,
+  ) => Effect.Effect<void, ResourceCleanupError>;
 }>("t3/orchestration-v2/ResourceCleanupService", {
   defaultValue: () => ({
     cleanupScheduledTasks: () => Effect.void,
@@ -39,6 +52,7 @@ export class ResourceCleanupService extends Context.Reference<{
     cleanupPreviews: () => Effect.void,
     cleanupDevices: () => Effect.void,
     cleanupAttachments: () => Effect.void,
+    cleanupGuestPassphrase: () => Effect.void,
   }),
 }) {}
 
@@ -51,6 +65,7 @@ export const layer = Layer.effect(
     const fileSystem = yield* FileSystem.FileSystem;
     const config = yield* ServerConfig.ServerConfig;
     const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+    const secretStore = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
     return {
       cleanupScheduledTasks: Effect.fn("ResourceCleanupService.cleanupScheduledTasks")(function (
         threadId: ThreadId,
@@ -131,6 +146,23 @@ export const layer = Layer.effect(
           },
           { discard: true, concurrency: 4 },
         );
+      }),
+      cleanupGuestPassphrase: Effect.fn("ResourceCleanupService.cleanupGuestPassphrase")(function (
+        shareId: GuestShareId,
+      ) {
+        return Option.match(secretStore, {
+          onNone: () => Effect.void,
+          onSome: (store) =>
+            store.remove(guestPassphraseSecretName(shareId)).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ResourceCleanupError({
+                    operation: "guest-passphrase",
+                    cause,
+                  }),
+              ),
+            ),
+        });
       }),
     };
   }),

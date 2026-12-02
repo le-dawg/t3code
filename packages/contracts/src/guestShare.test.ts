@@ -32,7 +32,7 @@ describe("GuestRedeemRequest", () => {
     expect(isRedeem({ credential: "invite", name: "Maya Chen", passphrase: "correct horse" })).toBe(
       true,
     );
-    expect(isRedeem({ credential: "invite", name: "Maya Chen", passphrase: "   " })).toBe(false);
+    expect(isRedeem({ credential: "invite", name: "Maya Chen", passphrase: "   " })).toBe(true);
     for (const name of [
       "Maya\nowner",
       "Maya owner",
@@ -168,6 +168,13 @@ describe("Trusted guest share policy & backward compatibility", () => {
       requiredScopesForServerSettingsPatch({
         projectSettingsOverrides: {
           [ProjectId.make("p-1")]: { guestSharingAutoApprovalMaxRuntimeMode: "full-access" },
+        },
+      }),
+    ).toContain(AuthAccessWriteScope);
+    expect(
+      requiredScopesForServerSettingsPatch({
+        projectSettingsOverrides: {
+          [ProjectId.make("p-1")]: { guestSharingAutoApprovalEnabled: null },
         },
       }),
     ).toContain(AuthAccessWriteScope);

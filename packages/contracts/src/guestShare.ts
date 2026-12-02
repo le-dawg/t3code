@@ -196,7 +196,7 @@ export const GuestRedeemRequest = Schema.Struct({
       description: "a single line of text",
     }),
   ),
-  passphrase: Schema.optional(GuestPassphrase),
+  passphrase: Schema.optional(Schema.String),
 });
 export type GuestRedeemRequest = typeof GuestRedeemRequest.Type;
 

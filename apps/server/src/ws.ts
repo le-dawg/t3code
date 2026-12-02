@@ -34,10 +34,13 @@ import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
 import {
+  ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS,
   AcpRegistryOperationError,
   CommandId,
+  ProjectId,
   authScopeResponse,
   AuthAccessStreamError,
+  AuthAccessWriteScope,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
@@ -2953,6 +2956,26 @@ export const layerWsRpc = (
                 )
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
+            if (
+              !currentSession.scopes.includes(AuthAccessWriteScope) &&
+              nextPatch.projectSettingsOverrides !== undefined
+            ) {
+              const currentSettings = yield* serverSettings.getSettings;
+              for (const [projectId, entry] of Object.entries(nextPatch.projectSettingsOverrides)) {
+                const stored = currentSettings.projectSettingsOverrides[projectId as ProjectId];
+                const touchesAccess =
+                  entry === null
+                    ? ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS.some(
+                        (key) => stored?.[key] !== undefined,
+                      )
+                    : ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS.some(
+                        (key) => entry[key] !== undefined,
+                      );
+                if (touchesAccess) {
+                  return yield* rpcAuthorizationError(AuthAccessWriteScope);
+                }
+              }
+            }
             const settings = yield* providerInstanceMutation === undefined
               ? serverSettings.updateSettings(nextPatch)
               : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);

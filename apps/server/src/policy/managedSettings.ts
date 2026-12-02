@@ -220,10 +220,16 @@ const clampDefaultRuntimeModes = (
 ): ServerSettings => {
   const projectsAbove = Object.entries(settings.projectSettingsOverrides).filter(
     ([, overrides]) =>
-      overrides.defaultRuntimeMode !== undefined &&
-      isRuntimeModeAbove(overrides.defaultRuntimeMode, ceiling),
+      (overrides.defaultRuntimeMode !== undefined &&
+        isRuntimeModeAbove(overrides.defaultRuntimeMode, ceiling)) ||
+      (overrides.guestSharingAutoApprovalMaxRuntimeMode !== undefined &&
+        isRuntimeModeAbove(overrides.guestSharingAutoApprovalMaxRuntimeMode, ceiling)),
   );
-  if (!isRuntimeModeAbove(settings.defaultRuntimeMode, ceiling) && projectsAbove.length === 0) {
+  if (
+    !isRuntimeModeAbove(settings.defaultRuntimeMode, ceiling) &&
+    !isRuntimeModeAbove(settings.guestSharingAutoApprovalMaxRuntimeMode, ceiling) &&
+    projectsAbove.length === 0
+  ) {
     return settings;
   }
   return {
@@ -231,12 +237,28 @@ const clampDefaultRuntimeModes = (
     defaultRuntimeMode: isRuntimeModeAbove(settings.defaultRuntimeMode, ceiling)
       ? ceiling
       : settings.defaultRuntimeMode,
+    guestSharingAutoApprovalMaxRuntimeMode: isRuntimeModeAbove(
+      settings.guestSharingAutoApprovalMaxRuntimeMode,
+      ceiling,
+    )
+      ? ceiling
+      : settings.guestSharingAutoApprovalMaxRuntimeMode,
     projectSettingsOverrides: {
       ...settings.projectSettingsOverrides,
       ...Object.fromEntries(
         projectsAbove.map(([projectId, overrides]) => [
           projectId,
-          { ...overrides, defaultRuntimeMode: ceiling },
+          {
+            ...overrides,
+            ...(overrides.defaultRuntimeMode !== undefined &&
+            isRuntimeModeAbove(overrides.defaultRuntimeMode, ceiling)
+              ? { defaultRuntimeMode: ceiling }
+              : {}),
+            ...(overrides.guestSharingAutoApprovalMaxRuntimeMode !== undefined &&
+            isRuntimeModeAbove(overrides.guestSharingAutoApprovalMaxRuntimeMode, ceiling)
+              ? { guestSharingAutoApprovalMaxRuntimeMode: ceiling }
+              : {}),
+          },
         ]),
       ),
     },

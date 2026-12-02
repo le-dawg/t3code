@@ -1,4 +1,5 @@
 import {
+  ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS,
   type DisabledSkills,
   type DisabledSkillsProjectOverride,
   type McpServerConfig,
@@ -11,6 +12,7 @@ import {
   type ProjectId,
   type ProjectScopedServerSettingKey,
   type ProjectSettingsOverrides,
+  type ProjectSettingsOverridesPatch,
   resolveProjectProviderInstanceEnabled,
   resolveTextGenerationSelectionEnabled,
   type ResolvedServerSettings,
@@ -281,12 +283,34 @@ export function clearProjectSettingsOverrides(
   settings: Pick<ServerSettings, "projectSettingsOverrides">,
   projectId: ProjectId,
   keys: readonly ProjectScopedServerSettingKey[],
-): ProjectSettingsOverrides | null {
+): ProjectSettingsOverridesPatch | null {
   const current = settings.projectSettingsOverrides[projectId];
   if (current === undefined) return null;
-  const next = { ...current };
-  for (const key of keys) delete next[key];
-  return Object.keys(next).length === 0 ? null : next;
+  const clearedSet = new Set<string>(keys);
+  const next: Record<string, unknown> = { ...current };
+  // Never echo access-controlled keys when clearing unrelated project settings; emit explicit null only for keys requested.
+  let hasPreservedAccessOrProvider = current.providerInstances !== undefined;
+  for (const accessKey of ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS) {
+    if (clearedSet.has(accessKey)) {
+      if (current[accessKey] !== undefined) {
+        next[accessKey] = null;
+      } else {
+        delete next[accessKey];
+      }
+    } else {
+      if (current[accessKey] !== undefined) hasPreservedAccessOrProvider = true;
+      delete next[accessKey];
+    }
+  }
+  for (const key of keys) {
+    if (!(ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS as readonly string[]).includes(key)) {
+      delete next[key];
+    }
+  }
+  if (Object.keys(next).length === 0 && !hasPreservedAccessOrProvider) {
+    return null;
+  }
+  return next as ProjectSettingsOverridesPatch;
 }
 
 export function resolveWorktreeCleanup(

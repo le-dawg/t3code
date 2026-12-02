@@ -81,6 +81,7 @@ import {
   RunId,
   RUN_STOPPED_BY_USER_REASON,
   RuntimeMode,
+  clampGuestRuntimeMode,
   computeGuestShareAutoApprovalStatus,
   ThreadLinkedPullRequest,
   ThreadId,
@@ -4510,6 +4511,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ]);
   };
 
+  const releaseGuestPassphrase = (
+    command: { readonly commandId: CommandId; readonly threadId: ThreadId },
+    before: OrchestrationV2AppThread["guestShare"],
+    after: OrchestrationV2AppThread["guestShare"],
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  ) =>
+    before?.requiresPassphrase === true && before.id !== after?.id
+      ? Ref.update(effects, (existing) => [
+          ...existing,
+          {
+            id: `effect:${command.commandId}:guest-passphrase.cleanup`,
+            commandId: command.commandId,
+            threadId: command.threadId,
+            request: { type: "guest-passphrase.cleanup", shareId: before.id },
+          } satisfies PendingOrchestrationEffectV2,
+        ])
+      : Effect.void;
+
   const dispatchGuestShare = Effect.fn("orchestrationV2.dispatch.guestShare")(function* (
     command: GuestShareCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -4551,6 +4570,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: decided.success,
     });
     yield* releaseGuestAttachments(command, thread.guestShare, decided.success.guestShare, effects);
+    yield* releaseGuestPassphrase(command, thread.guestShare, decided.success.guestShare, effects);
   });
 
   // Emitted before the message so the send and the status change commit together, and so
@@ -5860,6 +5880,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     // Archiving ends the guest share, so its waiting files go too.
     yield* releaseGuestAttachments(command, thread.guestShare, updatedThread.guestShare, effects);
+    yield* releaseGuestPassphrase(command, thread.guestShare, updatedThread.guestShare, effects);
 
     if (
       command.type === "thread.model-selection.set" &&
@@ -16530,6 +16551,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const rawSettings = yield* serverSettings.getSettings.pipe(Effect.orDie);
       const resolved = resolveProjectSettings(rawSettings, submitted.success.projectId).settings;
+      const globalMaxRuntimeMode =
+        runtimeModeCeiling === undefined
+          ? resolved.guestSharingAutoApprovalMaxRuntimeMode
+          : clampGuestRuntimeMode(
+              resolved.guestSharingAutoApprovalMaxRuntimeMode,
+              runtimeModeCeiling.maxRuntimeMode,
+            );
       const autoStatus =
         submitted.success.guestShare === null ||
         submitted.success.guestShare === undefined ||
@@ -16541,7 +16569,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               threadRuntimeMode: submitted.success.runtimeMode,
               autoApprovalEnabled:
                 resolved.guestSharingEnabled && resolved.guestSharingAutoApprovalEnabled,
-              globalMaxRuntimeMode: resolved.guestSharingAutoApprovalMaxRuntimeMode,
+              globalMaxRuntimeMode,
             });
 
       if (autoStatus === "active") {
@@ -17263,12 +17291,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A steer follow-up takes its place first and starts the queue after it commits. A send that
     // beats the run-end reaction places the ended run's unread steers before it starts anything.
     if (
-      command.type === "message.dispatch" &&
-      command.restartContinuationOfRunId === undefined &&
-      command.steerFollowUpOfRunId === undefined &&
-      (command.dispatchMode.type === "start_immediately" ||
-        command.dispatchMode.type === "queue_after_active" ||
-        command.dispatchMode.type === "defer_start")
+      (command.type === "message.dispatch" &&
+        command.restartContinuationOfRunId === undefined &&
+        command.steerFollowUpOfRunId === undefined &&
+        (command.dispatchMode.type === "start_immediately" ||
+          command.dispatchMode.type === "queue_after_active" ||
+          command.dispatchMode.type === "defer_start")) ||
+      command.type === "thread.guest-message.submit"
     ) {
       yield* mapDispatchError(command)(
         requeueUnreadSteers(command.threadId).pipe(

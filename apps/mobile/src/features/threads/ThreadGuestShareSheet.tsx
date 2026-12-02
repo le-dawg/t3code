@@ -41,6 +41,7 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../../state/ser
 import { environmentThreadDetails } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useThreadGuestShare } from "./ThreadGuestShareBar";
+import { RUNTIME_MODE_CHOICES } from "./thread-settings-options";
 
 const TITLE = msg("Share with guest");
 const COPY_FEEDBACK_DURATION_MS = 1200;
@@ -95,13 +96,20 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
     resolved?.guestSharingAutoApprovalMaxRuntimeMode ?? "auto-accept-edits";
   const [approvalPolicy, setApprovalPolicy] = useState<GuestShareApprovalPolicy>("manual");
   const [customMaxTurns, setCustomMaxTurns] = useState<number | null>(null);
+  const [customMaxMode, setCustomMaxMode] = useState<RuntimeMode | null>(null);
   const [passphrase, setPassphrase] = useState("");
   const effectivePolicy: GuestShareApprovalPolicy = autoApprovalAllowed ? approvalPolicy : "manual";
   const effectiveMaxTurns = Math.min(
     GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
     Math.max(GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS, customMaxTurns ?? settingsDefaultMaxTurns),
   );
-  const effectiveCeiling = clampGuestRuntimeMode(settingsCeilingMode, settingsCeilingMode);
+  const effectiveCeiling = clampGuestRuntimeMode(
+    customMaxMode ?? settingsCeilingMode,
+    settingsCeilingMode,
+  );
+  const allowedCeilingOptions = RUNTIME_MODE_CHOICES.filter(
+    (choice) => !isRuntimeModeAbove(choice.mode, settingsCeilingMode),
+  );
   const threadExceedsCeiling =
     effectivePolicy === "trusted_auto" &&
     thread !== null &&
@@ -139,7 +147,7 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
               maxRuntimeMode: effectiveCeiling,
             }
           : {}),
-        ...(trimmedPassphrase.length > 0 ? { passphrase } : {}),
+        ...(trimmedPassphrase.length > 0 ? { passphrase: trimmedPassphrase } : {}),
       },
     });
     if (result._tag === "Success") {
@@ -280,13 +288,32 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
                   variant="standalone"
                 />
                 {effectivePolicy === "trusted_auto" ? (
-                  <NumberField
-                    label={gt("Auto-approved turns")}
-                    min={GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS}
-                    max={GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS}
-                    value={effectiveMaxTurns}
-                    onValueChange={(value) => setCustomMaxTurns(value)}
-                  />
+                  <>
+                    <NumberField
+                      label={gt("Auto-approved turns")}
+                      min={GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS}
+                      max={GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS}
+                      value={effectiveMaxTurns}
+                      onValueChange={(value) => setCustomMaxTurns(value)}
+                    />
+                    {allowedCeilingOptions.length > 1 ? (
+                      <View className="gap-1.5">
+                        <Text className="text-xs font-medium text-foreground">
+                          {gt("Permission ceiling")}
+                        </Text>
+                        <SegmentedControl
+                          options={allowedCeilingOptions.map((choice) => ({
+                            value: choice.mode,
+                            label: m(choice.label),
+                          }))}
+                          selected={effectiveCeiling}
+                          onSelect={(value) => setCustomMaxMode(value)}
+                          size="compact"
+                          variant="standalone"
+                        />
+                      </View>
+                    ) : null}
+                  </>
                 ) : null}
                 {threadExceedsCeiling ? (
                   <Notice

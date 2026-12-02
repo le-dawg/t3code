@@ -1917,6 +1917,36 @@ const ModelSelectionPatch = Schema.Struct({
   options: Schema.optionalKey(ProviderOptionSelections),
 });
 
+/** Keys inside ProjectSettingsOverrides that modify guest auto-approval policy and require AuthAccessWriteScope. */
+export const ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS = [
+  "guestSharingAutoApprovalEnabled",
+  "guestSharingAutoApprovalDefaultMaxTurns",
+  "guestSharingAutoApprovalMaxRuntimeMode",
+] as const;
+export type AccessControlledProjectOverrideKey =
+  (typeof ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS)[number];
+
+/** Patch shape for one project's override entry; omitted access/provider fields retain stored values and null clears them. */
+export const ProjectSettingsOverridesPatch = keepUnknownOverrideKeys(
+  Schema.Struct({
+    ...ProjectSettingsOverrides.fields,
+    sourceControlWritingStyle: Schema.optionalKey(SourceControlWritingStyleSettings),
+    guestSharingAutoApprovalEnabled: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+    guestSharingAutoApprovalDefaultMaxTurns: Schema.optionalKey(
+      Schema.NullOr(
+        Schema.Int.check(
+          Schema.isBetween({
+            minimum: GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+            maximum: GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+          }),
+        ),
+      ),
+    ),
+    guestSharingAutoApprovalMaxRuntimeMode: Schema.optionalKey(Schema.NullOr(RuntimeMode)),
+  }),
+);
+export type ProjectSettingsOverridesPatch = typeof ProjectSettingsOverridesPatch.Type;
+
 export const ServerSettingsPatch = Schema.Struct({
   setModelFavorites: Schema.optionalKey(
     Schema.Array(Schema.Struct({ ...ModelFavorite.fields, favorite: Schema.Boolean })),
@@ -2002,19 +2032,9 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
-  /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
+  /** Replaces each project's non-protected overrides; null removes the entry. Omitted providerInstances and guest auto-approval fields retain stored values. */
   projectSettingsOverrides: Schema.optionalKey(
-    Schema.Record(
-      ProjectId,
-      Schema.NullOr(
-        keepUnknownOverrideKeys(
-          Schema.Struct({
-            ...ProjectSettingsOverrides.fields,
-            sourceControlWritingStyle: Schema.optionalKey(SourceControlWritingStyleSettings),
-          }),
-        ),
-      ),
-    ),
+    Schema.Record(ProjectId, Schema.NullOr(ProjectSettingsOverridesPatch)),
   ),
   enableAgentDeviceAccess: Schema.optionalKey(Schema.Boolean),
   enableDeviceSupport: Schema.optionalKey(Schema.Boolean),
