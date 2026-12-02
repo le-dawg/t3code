@@ -4,8 +4,19 @@ Share a single thread with a teammate in their browser—no account required. Gu
 
 ## Prerequisites
 
-- Enable **Settings → Labs → Guest links** on the host machine (turning it off pauses all active guest links on that machine).
+- Enable **Settings → Labs → Guest links** on the host machine (turning it off pauses all active guest links on that machine without revoking them; re-enabling resumes access).
 - Link the host to [T3 Connect](./remote-access.md) and keep it online while the guest uses the link.
+
+## How to share a thread
+
+1. Open the thread you want to share.
+2. Click **Share** in the thread header (or open the thread menu and choose **Share with guest**).
+3. Select an approval policy:
+   - **Manual owner approval**: Each message sent by the guest waits in the sidebar for you to review and send or dismiss.
+   - **Trusted auto-approval**: Guest messages dispatch automatically without manual review up to your configured turn budget as long as the thread remains within the permission ceiling.
+4. (Optional) Customize the auto-approved turn limit, tighten the permission ceiling, or set a passphrase.
+5. Click **Create link** to generate a single-use guest URL. Links expire in 24 hours if unused.
+6. Send the link to your guest. Once they enter their name (and passphrase, if configured), they join the thread live.
 
 ## Approval policies & trusted auto-approval
 
@@ -19,14 +30,14 @@ You can also opt into bounded **Trusted auto-approval** across three tiers:
 
 ### Security guardrails
 
-- **Permission ceiling enforcement**: Auto-dispatch is suppressed whenever the thread's runtime mode exceeds the configured ceiling (for example, if a thread is in **Full access** mode while the ceiling is **Auto-accept edits**). Messages submitted while above the ceiling automatically fall back to manual owner approval.
+- **Permission ceiling enforcement**: Auto-dispatch is suppressed whenever the thread's runtime mode exceeds the configured ceiling (for example, if a thread is in **Full access** mode while the ceiling is **Auto-accept edits**). Messages submitted or starting while above the ceiling automatically fall back to manual owner approval.
 - **Turn budget enforcement**: Once `autoApprovedTurnsUsed` reaches the link's `maxAutoApprovedTurns` limit, additional guest messages fall back to manual owner approval.
 - **Passphrase protection**: Optional share passphrases are stored only as salted `scrypt` verifiers on the server (never included in thread projections or share links) and verified in constant time with attempt rate limiting when the guest redeems the link.
 - **Distinct prompt attribution**: Auto-approved messages are explicitly marked in agent prompt attribution and the timeline so the model knows the turn was auto-approved rather than sent directly by the owner.
 
 ## Stop sharing
 
-Choose **Stop sharing** anytime to revoke immediately. Archiving the thread, generating a new link, disabling **Guest links**, or unlinking T3 Connect also ends the link.
+Choose **Stop sharing** anytime to revoke the link immediately. Archiving the thread or generating a new link also permanently revokes the link. Disabling **Guest links** in Settings temporarily pauses access for all active links on the host without revoking them; re-enabling resumes access.
 
 ## What guests can see and attach
 

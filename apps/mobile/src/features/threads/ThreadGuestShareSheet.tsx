@@ -246,10 +246,17 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
               />
             </View>
             <Text className="min-w-0 flex-1 text-sm leading-normal text-foreground-secondary">
-              <T>
-                The guest sees the thread as you do, including command output and the agent's
-                reasoning. Each message they send waits for you.
-              </T>
+              {effectivePolicy === "trusted_auto" ? (
+                <T>
+                  The guest sees the thread live. Messages auto-dispatch up to the turn cap when
+                  this thread stays within the permission ceiling.
+                </T>
+              ) : (
+                <T>
+                  The guest sees the thread as you do, including command output and the agent's
+                  reasoning. Each message they send waits for you.
+                </T>
+              )}
             </Text>
           </View>
           <View className="gap-1.5">

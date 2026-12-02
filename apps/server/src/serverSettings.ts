@@ -311,14 +311,20 @@ export class ServerSettingsService extends Context.Service<
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
-    readonly updateSettings: (
+    readonly updateSettings: <E = never>(
       patch: ServerSettingsPatch,
-    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+      options?: {
+        readonly validate?: (current: ServerSettings) => Effect.Effect<void, E>;
+      },
+    ) => Effect.Effect<ServerSettings, ServerSettingsError | E>;
 
-    readonly updateProviderInstance: (
+    readonly updateProviderInstance: <E = never>(
       mutation: ProviderInstanceMutation,
       patch?: ServerSettingsPatch,
-    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+      options?: {
+        readonly validate?: (current: ServerSettings) => Effect.Effect<void, E>;
+      },
+    ) => Effect.Effect<ServerSettings, ServerSettingsError | E>;
 
     /** One MCP server in a project's overrides, set on the latest settings so no other change is lost. */
     readonly updateProjectMcpServer: (
@@ -380,13 +386,21 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
-    updateSettings: (patch) =>
-      updateTestSettings((currentSettings) =>
-        Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
-      ),
-    updateProviderInstance: (mutation, patch = {}) =>
+    updateSettings: (patch, options) =>
       updateTestSettings((currentSettings) =>
         Effect.gen(function* () {
+          if (options?.validate) {
+            yield* options.validate(currentSettings);
+          }
+          return applyServerSettingsPatch(currentSettings, patch);
+        }),
+      ),
+    updateProviderInstance: (mutation, patch = {}, options) =>
+      updateTestSettings((currentSettings) =>
+        Effect.gen(function* () {
+          if (options?.validate) {
+            yield* options.validate(currentSettings);
+          }
           yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
           const patched = applyServerSettingsPatch(currentSettings, patch);
           return applyProviderInstanceMutation(patched, mutation);
@@ -1381,10 +1395,10 @@ const make = Effect.gen(function* () {
     );
   };
 
-  const updateAndPersistSettings = (
+  const updateAndPersistSettings = <E = never>(
     patch: ServerSettingsPatch,
-    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
-  ): Effect.Effect<ServerSettings, ServerSettingsError> =>
+    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError | E>,
+  ): Effect.Effect<ServerSettings, ServerSettingsError | E> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
         const { settings: current, parseFailure } = yield* reloadSettings;
@@ -1619,15 +1633,22 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
-    updateSettings: (patch) =>
-      updateAndPersistSettings(patch, (current) =>
-        ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-          Effect.as(applyServerSettingsPatch(current, patch)),
-        ),
-      ),
-    updateProviderInstance: (mutation, patch = {}) =>
+    updateSettings: (patch, options) =>
       updateAndPersistSettings(patch, (current) =>
         Effect.gen(function* () {
+          if (options?.validate) {
+            yield* options.validate(current);
+          }
+          yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
+          return applyServerSettingsPatch(current, patch);
+        }),
+      ),
+    updateProviderInstance: (mutation, patch = {}, options) =>
+      updateAndPersistSettings(patch, (current) =>
+        Effect.gen(function* () {
+          if (options?.validate) {
+            yield* options.validate(current);
+          }
           yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
           yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
           const patched = applyServerSettingsPatch(current, patch);

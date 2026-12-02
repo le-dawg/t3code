@@ -985,7 +985,13 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         <div className="flex max-w-[80%] justify-end">
           {/* The heading leads the media so screen readers reach it before the images. */}
           <MessageAuthorHeading>
-            {gt("You", { $context: "author of the user's own message" })}
+            {folded
+              ? senderLabel
+              : userMessage.guestName === undefined
+                ? gt("You", { $context: "author of the user's own message" })
+                : userMessage.guestAutoApproved === true
+                  ? gt("{name} (guest, auto-approved)", { name: userMessage.guestName })
+                  : gt("{name} (guest)", { name: userMessage.guestName })}
           </MessageAuthorHeading>
           {mediaBlock}
         </div>
@@ -1011,7 +1017,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               ? senderLabel
               : userMessage.guestName === undefined
                 ? gt("You", { $context: "author of the user's own message" })
-                : gt("{name} (guest)", { name: userMessage.guestName })}
+                : userMessage.guestAutoApproved === true
+                  ? gt("{name} (guest, auto-approved)", { name: userMessage.guestName })
+                  : gt("{name} (guest)", { name: userMessage.guestName })}
           </MessageAuthorHeading>
         )}
         {folded ? (

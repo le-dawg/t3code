@@ -2956,11 +2956,15 @@ export const layerWsRpc = (
                 )
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
-            if (
-              !currentSession.scopes.includes(AuthAccessWriteScope) &&
-              nextPatch.projectSettingsOverrides !== undefined
+            const validateAccessControlledOverrides = Effect.fnUntraced(function* (
+              currentSettings: ServerSettings,
             ) {
-              const currentSettings = yield* serverSettings.getSettings;
+              if (
+                currentSession.scopes.includes(AuthAccessWriteScope) ||
+                nextPatch.projectSettingsOverrides === undefined
+              ) {
+                return;
+              }
               for (const [projectId, entry] of Object.entries(nextPatch.projectSettingsOverrides)) {
                 const stored = currentSettings.projectSettingsOverrides[projectId as ProjectId];
                 const touchesAccess =
@@ -2975,10 +2979,14 @@ export const layerWsRpc = (
                   return yield* rpcAuthorizationError(AuthAccessWriteScope);
                 }
               }
-            }
+            });
             const settings = yield* providerInstanceMutation === undefined
-              ? serverSettings.updateSettings(nextPatch)
-              : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
+              ? serverSettings.updateSettings(nextPatch, {
+                  validate: validateAccessControlledOverrides,
+                })
+              : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch, {
+                  validate: validateAccessControlledOverrides,
+                });
             return ServerSettings.redactServerSettingsForClient(settings, settingsClient);
           }),
         [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,

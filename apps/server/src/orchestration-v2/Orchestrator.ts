@@ -173,6 +173,7 @@ import { EventSinkV2 } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
+  guestShareAfterCeilingExceeded,
   releasedGuestAttachmentIds,
   withoutGuestAttribution,
   decideGuestShareCommand,
@@ -2690,6 +2691,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
+      const guestAttribution = queuedMessage?.context?.guest;
+      if (
+        guestAttribution?.autoApproved === true &&
+        guestAttribution.maxRuntimeMode !== undefined &&
+        isRuntimeModeAbove(projection.thread.runtimeMode, guestAttribution.maxRuntimeMode)
+      ) {
+        const now = yield* DateTime.now;
+        const updatedThread = guestShareAfterCeilingExceeded(
+          projection.thread,
+          guestAttribution,
+          now,
+        );
+        yield* writeSystemEvents([
+          ...queuedRunCancellationEvents(projection, storedQueuedRun, now),
+          ...(updatedThread !== projection.thread
+            ? [
+                {
+                  type: "thread.guest-share-updated" as const,
+                  threadId,
+                  providerInstanceId: updatedThread.providerInstanceId,
+                  occurredAt: now,
+                  payload: updatedThread,
+                },
+              ]
+            : []),
+        ]);
+        return;
+      }
       const modelSelection = queuedRunModelSelection(projection, storedQueuedRun);
       const queuedRun = {
         ...storedQueuedRun,
@@ -16578,6 +16607,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           guestMessageId: command.guestMessageId,
           now,
           autoApproved: true,
+          maxRuntimeMode: globalMaxRuntimeMode,
         });
         if (Result.isSuccess(sent)) {
           const savedEvents = yield* Ref.get(events);

@@ -440,7 +440,10 @@ function GuestLinksBetaSection() {
             environment.serverConfig?.settings.guestSharingAutoApprovalEnabled === true;
           const managedConnect = isManagedSettingPath(policy, "connect");
           const disabled = managedConnect || !writable.has(environment.environmentId);
-          const autoDisabled = managedConnect || !accessWritable.has(environment.environmentId);
+          const autoDisabled =
+            managedConnect ||
+            !writable.has(environment.environmentId) ||
+            !accessWritable.has(environment.environmentId);
           return (
             <View key={environment.environmentId}>
               <SettingsSwitchRow

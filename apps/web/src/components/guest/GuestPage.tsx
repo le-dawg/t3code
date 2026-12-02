@@ -370,6 +370,7 @@ function NameForm({
   const [name, setName] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [showPassphrase, setShowPassphrase] = useState(false);
+  const [passphraseRequired, setPassphraseRequired] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async (event: FormEvent) => {
@@ -395,6 +396,7 @@ function NameForm({
       failure.reason === "passphrase_rate_limited"
     ) {
       setShowPassphrase(true);
+      setPassphraseRequired(true);
     }
     setError(failure.message);
   };
@@ -444,9 +446,7 @@ function NameForm({
       <Button
         type="submit"
         disabled={
-          submitting ||
-          name.trim() === "" ||
-          (showPassphrase && error !== null && passphrase.trim() === "")
+          submitting || name.trim() === "" || (passphraseRequired && passphrase.trim() === "")
         }
       >
         <T context="verb, join a shared thread">Join</T>

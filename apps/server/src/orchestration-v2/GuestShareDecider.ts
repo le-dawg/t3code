@@ -8,6 +8,7 @@ import {
   type OrchestrationMessageContext,
   type OrchestrationV2AppThread,
   type OrchestrationV2ServerCommand,
+  type RuntimeMode,
   type ThreadGuestMessage,
   type ThreadGuestShare,
 } from "@t3tools/contracts";
@@ -218,6 +219,7 @@ export function decideGuestMessageSend(input: {
   readonly guestMessageId: GuestMessageId;
   readonly now: DateTime.Utc;
   readonly autoApproved?: boolean;
+  readonly maxRuntimeMode?: RuntimeMode;
 }): Result.Result<
   {
     readonly thread: OrchestrationV2AppThread;
@@ -253,11 +255,52 @@ export function decideGuestMessageSend(input: {
         name,
         text: guestText,
         shareId: share.id,
-        ...(autoApproved ? { autoApproved: true } : {}),
+        ...(autoApproved
+          ? {
+              autoApproved: true,
+              ...(input.maxRuntimeMode !== undefined
+                ? { maxRuntimeMode: input.maxRuntimeMode }
+                : {}),
+            }
+          : {}),
       },
       attachments: message?.attachments ?? [],
     }),
   );
+}
+
+/**
+ * A queued auto-approved send exceeded the permission ceiling when starting (e.g. because the
+ * owner raised the thread's runtime mode while queued). The queued run is cancelled and the
+ * message is returned to "pending" status for manual owner approval, refunding the turn budget.
+ */
+export function guestShareAfterCeilingExceeded(
+  thread: OrchestrationV2AppThread,
+  guest: Pick<GuestMessageAttribution, "guestMessageId" | "shareId">,
+  now: DateTime.Utc,
+): OrchestrationV2AppThread {
+  const share = thread.guestShare ?? null;
+  if (share === null || share.id !== guest.shareId) return thread;
+  const message = share.messages.find((candidate) => candidate.id === guest.guestMessageId);
+  if (message?.status !== "sent") return thread;
+  const policy = share.policy;
+  const nextPolicy =
+    policy && policy.autoApprovedTurnsUsed > 0
+      ? { ...policy, autoApprovedTurnsUsed: policy.autoApprovedTurnsUsed - 1 }
+      : policy;
+  return {
+    ...thread,
+    guestShare: {
+      ...share,
+      policy: nextPolicy,
+      messages: share.messages.map((candidate) =>
+        candidate.id === guest.guestMessageId
+          ? { ...candidate, status: "pending", autoApproved: undefined }
+          : candidate,
+      ),
+    },
+    updatedAt: now,
+  };
 }
 
 /**

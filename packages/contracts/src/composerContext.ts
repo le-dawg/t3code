@@ -15,6 +15,7 @@ import {
   TurnItemId,
 } from "./baseSchemas.ts";
 import { GUEST_MESSAGE_MAX_LENGTH, GUEST_NAME_MAX_LENGTH } from "./guestShare.ts";
+import { RuntimeMode } from "./providerPolicy.ts";
 
 /** Image and file records reference `ChatAttachment` ids, never bytes. */
 
@@ -310,6 +311,8 @@ export const GuestMessageAttribution = Schema.Struct({
   shareId: Schema.optional(GuestShareId),
   /** True when auto-dispatched under a trusted guest link without owner confirmation. */
   autoApproved: Schema.optional(Schema.Boolean),
+  /** Effective runtime mode ceiling enforced when auto-approved. */
+  maxRuntimeMode: Schema.optional(RuntimeMode),
 });
 export type GuestMessageAttribution = typeof GuestMessageAttribution.Type;
 

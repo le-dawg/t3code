@@ -18,6 +18,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   isDeliveredProviderTurn,
+  isRuntimeModeAbove,
   parseGoalCommand,
   RunId,
   RunAttemptId,
@@ -1067,6 +1068,28 @@ export const layer: Layer.Layer<
         return;
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
+      const userMessage = projection.messages.find(
+        (candidate) => candidate.id === run.userMessageId,
+      );
+      const guestAttribution = userMessage?.context?.guest;
+      if (
+        guestAttribution?.autoApproved === true &&
+        guestAttribution.maxRuntimeMode !== undefined &&
+        isRuntimeModeAbove(projection.thread.runtimeMode, guestAttribution.maxRuntimeMode)
+      ) {
+        yield* settleStartFailure({
+          signal: "runtime-mode-above-ceiling",
+          title: "Thread mode exceeds trusted guest link ceiling",
+          error: new RuntimePolicy.RuntimePolicyAboveCeilingError({
+            threadId: projection.thread.id,
+            mode: "runtimeMode",
+            runtimeMode: projection.thread.runtimeMode,
+            maxRuntimeMode: guestAttribution.maxRuntimeMode,
+          }),
+          message: `Thread mode ${projection.thread.runtimeMode} exceeds the trusted guest link ceiling ${guestAttribution.maxRuntimeMode}. Owner approval is required.`,
+        });
+        return;
+      }
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,

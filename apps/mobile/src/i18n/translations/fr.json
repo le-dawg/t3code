@@ -4893,6 +4893,7 @@
   "70fa09bcb72a19bb": "Create new link",
   "adb486dabb4bfe2c": "Create link",
   "c0a91279ab9b7a3e": "Send it to one person. It works once and expires in 24 hours.",
+  "9977e0ef169b59a5": "The guest sees the thread live. Messages auto-dispatch up to the turn cap when this thread stays within the permission ceiling.",
   "356ec2ce33231586": "The guest sees the thread as you do, including command output and the agent's reasoning. Each message they send waits for you.",
   "11bb30071c8d00e4": "The link works once and expires in 24 hours.",
   "c9df28d0ed60a48e": "Impossible d’en faire un fil normal",

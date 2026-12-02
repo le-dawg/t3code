@@ -73,7 +73,11 @@ export function GuestShareDialogHost() {
 type CreateState =
   | { readonly status: "idle" }
   | { readonly status: "creating" }
-  | { readonly status: "created"; readonly url: string }
+  | {
+      readonly status: "created";
+      readonly url: string;
+      readonly policy: GuestShareApprovalPolicy;
+    }
   | { readonly status: "failed"; readonly message: string };
 
 function useResolvedGuestSettings(threadRef: ScopedThreadRef) {
@@ -151,12 +155,13 @@ function GuestShareDialog({
   const create = async () => {
     setState({ status: "creating" });
     const trimmedPassphrase = passphrase.trim();
+    const submittedPolicy = effectivePolicy;
     const result = await createGuestShare({
       environmentId: threadRef.environmentId,
       input: {
         threadId: threadRef.threadId,
-        approvalPolicy: effectivePolicy,
-        ...(effectivePolicy === "trusted_auto"
+        approvalPolicy: submittedPolicy,
+        ...(submittedPolicy === "trusted_auto"
           ? {
               maxAutoApprovedTurns: effectiveMaxTurns,
               maxRuntimeMode: effectiveCeiling,
@@ -166,7 +171,7 @@ function GuestShareDialog({
       },
     });
     if (result._tag === "Success") {
-      setState({ status: "created", url: result.value.url });
+      setState({ status: "created", url: result.value.url, policy: submittedPolicy });
       setPassphrase("");
       return;
     }
@@ -194,7 +199,7 @@ function GuestShareDialog({
             <T>Share with guest</T>
           </DialogTitle>
           <DialogDescription>
-            {effectivePolicy === "trusted_auto" ? (
+            {(state.status === "created" ? state.policy : effectivePolicy) === "trusted_auto" ? (
               <T>
                 The guest sees the thread live. Messages auto-dispatch up to the turn cap when this
                 thread stays within the permission ceiling.
@@ -251,9 +256,10 @@ function GuestShareDialog({
                     <T>Approval policy</T>
                   </span>
                   <Select<GuestShareApprovalPolicy>
+                    disabled={state.status === "creating"}
                     value={effectivePolicy}
                     onValueChange={(value) => {
-                      if (value !== null) setApprovalPolicy(value);
+                      if (value !== null && state.status !== "creating") setApprovalPolicy(value);
                     }}
                   >
                     <SelectTrigger size="sm" aria-label={gt("Approval policy")}>
@@ -287,6 +293,7 @@ function GuestShareDialog({
                         <T>Auto-approved turn limit</T>
                       </span>
                       <NumberField
+                        disabled={state.status === "creating"}
                         value={effectiveMaxTurns}
                         min={GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS}
                         max={GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS}
@@ -307,6 +314,7 @@ function GuestShareDialog({
                         <T>Permission ceiling</T>
                       </span>
                       <Select<RuntimeMode>
+                        disabled={state.status === "creating"}
                         value={effectiveCeiling}
                         onValueChange={(value) => {
                           if (value !== null) setCustomMaxMode(value);
@@ -354,6 +362,7 @@ function GuestShareDialog({
                   </span>
                   <Input
                     type="password"
+                    disabled={state.status === "creating"}
                     autoComplete="new-password"
                     maxLength={GUEST_PASSPHRASE_MAX_LENGTH}
                     placeholder={gt("Leave empty for no passphrase")}
