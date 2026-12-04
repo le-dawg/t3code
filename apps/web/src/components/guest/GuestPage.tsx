@@ -17,6 +17,11 @@ import {
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import {
+  EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+  nextEarlierHistoryContinuationBudget,
+} from "@t3tools/client-runtime/state/thread-history-merge";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { ArrowUpIcon, PaperclipIcon, XIcon } from "lucide-react";
 import {
   useEffect,
@@ -27,7 +32,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, type Msg } from "gt-react";
 
 import { m } from "~/i18n/messages";
 
@@ -190,9 +195,9 @@ async function postGuest(
   }
 }
 
-const STATUS_LABEL: Record<ThreadGuestMessageStatus, string> = {
+const STATUS_LABEL: Record<ThreadGuestMessageStatus, string | Msg> = {
   pending: msg("Waiting for approval"),
-  sent: msg("Sent", { $context: "message status" }),
+  sent: msg({ context: "message status" })`Sent`,
   dismissed: msg("Not sent"),
 };
 
@@ -240,7 +245,7 @@ export function GuestPage() {
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
       {access === "checking" ? (
-        <Notice title={gt("Connecting...")} />
+        <Notice title={gt`Connecting...`} />
       ) : access === "name" && credential !== null ? (
         <NameForm
           credential={credential}
@@ -254,8 +259,8 @@ export function GuestPage() {
         <GuestSession shareId={shareId} />
       ) : (
         <Notice
-          title={gt("This link has ended or is not valid")}
-          detail={gt("Ask the owner for a new link. Each link works in one browser.")}
+          title={gt`This link has ended or is not valid`}
+          detail={gt`Ask the owner for a new link. Each link works in one browser.`}
         />
       )}
     </div>
@@ -278,6 +283,7 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
     readonly cursor: string;
     readonly error: string | null;
   } | null>(null);
+  const snapshotGenRef = useRef(0);
   const historyCursor = stream.historyCursor;
   // A load for an older cursor is stale: a page or a reconnect snapshot moved the cursor on.
   const currentLoad = historyLoad?.cursor === historyCursor ? historyLoad : null;
@@ -285,10 +291,34 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
   const historyError = currentLoad?.error ?? null;
   const loadEarlier = async () => {
     if (historyCursor === null || loadingHistory) return;
-    setHistoryLoad({ cursor: historyCursor, error: null });
-    const result = await fetchGuestHistoryPage(shareId, historyCursor);
-    if (typeof result === "string") setHistoryLoad({ cursor: historyCursor, error: result });
-    else dispatch({ type: "history-page", cursor: historyCursor, page: result });
+    const startGen = snapshotGenRef.current;
+    let cursor = historyCursor;
+    let continuationBudget = EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET;
+    while (true) {
+      const request = { cursor, error: null };
+      setHistoryLoad(request);
+      const result = await fetchGuestHistoryPage(shareId, cursor);
+      if (snapshotGenRef.current !== startGen) return;
+      if (typeof result === "string") {
+        setHistoryLoad((current) =>
+          current === request ? { ...request, error: result } : current,
+        );
+        return;
+      }
+      if (result.hasMoreHistory && result.nextCursor === cursor) {
+        const error = m(msg("Could not load earlier turns. Try again."));
+        setHistoryLoad((current) => (current === request ? { ...request, error } : current));
+        return;
+      }
+      dispatch({ type: "history-page", cursor, page: result });
+      const nextBudget = nextEarlierHistoryContinuationBudget(result, continuationBudget);
+      if (nextBudget === null || result.nextCursor === null) {
+        setHistoryLoad((current) => (current === request ? null : current));
+        return;
+      }
+      continuationBudget = nextBudget;
+      cursor = result.nextCursor;
+    }
   };
   const historyControls: MessagesTimelineHistoryControls | undefined =
     historyCursor === null
@@ -313,25 +343,29 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
     source.addEventListener("message", (message) => {
       const event = parseGuestStreamEvent(message.data);
       if (event === null) return;
+      if (event.type === "thread" && event.item.kind === "snapshot") {
+        snapshotGenRef.current += 1;
+        setHistoryLoad(null);
+      }
       dispatch(event);
       if (event.type === "ended") source.close();
     });
     source.addEventListener("error", () => {
       if (source.readyState === EventSource.CLOSED) setRejected(true);
     });
-    return () => source.close();
+    return () => {
+      snapshotGenRef.current += 1;
+      source.close();
+    };
   }, [shareId]);
 
   if (stream.ended || (rejected && stream.view !== null)) {
     return (
-      <Notice
-        title={gt("This link has ended")}
-        detail={gt("The owner stopped sharing this thread.")}
-      />
+      <Notice title={gt`This link has ended`} detail={gt`The owner stopped sharing this thread.`} />
     );
   }
   if (stream.view !== null) {
-    if (stream.projection === null) return <Notice title={gt("Connecting...")} />;
+    if (stream.projection === null) return <Notice title={gt`Connecting...`} />;
     return (
       <GuestThread
         view={stream.view}
@@ -341,11 +375,11 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
       />
     );
   }
-  if (!rejected) return <Notice title={gt("Connecting...")} />;
+  if (!rejected) return <Notice title={gt`Connecting...`} />;
   return (
     <Notice
-      title={gt("This link has ended or is not valid")}
-      detail={gt("Ask the owner for a new link. Each link works in one browser.")}
+      title={gt`This link has ended or is not valid`}
+      detail={gt`Ask the owner for a new link. Each link works in one browser.`}
     />
   );
 }
@@ -406,7 +440,7 @@ function NameForm({
         <T>Join a shared thread</T>
       </h1>
       <label className="flex flex-col gap-1.5 text-sm" htmlFor="guest-name">
-        {gt("Your name")}
+        {gt`Your name`}
         <Input
           id="guest-name"
           autoFocus
@@ -418,7 +452,7 @@ function NameForm({
       </label>
       {showPassphrase ? (
         <label className="flex flex-col gap-1.5 text-sm" htmlFor="guest-passphrase">
-          {gt("Passphrase")}
+          {gt`Passphrase`}
           <Input
             id="guest-passphrase"
             type="password"
@@ -468,19 +502,13 @@ function guestAutoApprovalBannerText(
   const remaining = Math.max(0, max - used);
   switch (view.autoApprovalStatus) {
     case "active":
-      return gt("Trusted auto-approval · {remaining}/{max} turns left", {
-        remaining,
-        max,
-      });
+      return gt`Trusted auto-approval · ${{ remaining }}/${{ max }} turns left`;
     case "budget_exhausted":
-      return gt("Auto-approval limit reached ({used}/{max}) · owner approves next messages", {
-        used,
-        max,
-      });
+      return gt`Auto-approval limit reached (${{ used }}/${{ max }}) · owner approves next messages`;
     case "mode_ceiling":
-      return gt("Auto-approval paused by thread permissions · owner approves messages");
+      return gt`Auto-approval paused by thread permissions · owner approves messages`;
     case "disabled":
-      return gt("Auto-approval paused by host · owner approves messages");
+      return gt`Auto-approval paused by host · owner approves messages`;
     default:
       return null;
   }
@@ -602,7 +630,7 @@ function UnplacedGuestMessage({
   const url = (attachment: { readonly id: string }) => guestAttachmentUrl(shareId, attachment.id);
   return (
     <div className="flex flex-col items-end gap-1">
-      <GuestMessageName name={gt("You", { $context: "the guest's own messages" })} />
+      <GuestMessageName name={gt({ context: "the guest's own messages" })`You`} />
       <div
         className={cn(
           BUBBLE,
@@ -620,7 +648,7 @@ function UnplacedGuestMessage({
       </div>
       <p className="me-1 text-2xs text-muted-foreground">
         {message.status === "sent" && message.autoApproved === true
-          ? gt("Auto-approved")
+          ? gt`Auto-approved`
           : m(STATUS_LABEL[message.status])}
       </p>
     </div>
@@ -635,7 +663,7 @@ function GuestModelLabel({ model }: { readonly model: GuestThreadModel }) {
   return (
     <ComposerControl
       render={<span />}
-      aria-label={gt("Model: {model}", { model: fullLabel })}
+      aria-label={gt`Model: ${{ model: fullLabel }}`}
       className="pointer-events-none min-w-0 shrink"
     >
       {model.driver === null ? null : (
@@ -690,6 +718,7 @@ function GuestComposer({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const locale = useFormattingLocale();
   const [text, setText] = useState("");
   const [files, setFiles] = useState<ReadonlyArray<StagedFile>>([]);
   const [sending, setSending] = useState(false);
@@ -736,7 +765,7 @@ function GuestComposer({
     // Same as the app composer: Enter sends, Shift+Enter adds a line, IME composition is left alone.
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      void send();
+      if (!event.repeat) void send();
     }
   };
   // As in the app composer: pasted images attach, and other files attach when no text came along.
@@ -766,7 +795,7 @@ function GuestComposer({
       }}
     >
       {files.length > 0 ? (
-        <ul className="flex flex-wrap gap-2" aria-label={gt("Attached files")}>
+        <ul className="flex flex-wrap gap-2" aria-label={gt`Attached files`}>
           {files.map((staged) => (
             <li
               key={staged.key}
@@ -781,14 +810,14 @@ function GuestComposer({
                   <PierreEntryIcon pathValue={staged.file.name} kind="file" theme={resolvedTheme} />
                   <span className="max-w-40 truncate">{staged.file.name}</span>
                   <span className="shrink-0 text-xs text-muted-foreground">
-                    {formatAttachmentSize(staged.file.size, m)}
+                    {formatAttachmentSize(staged.file.size, m, locale)}
                   </span>
                 </span>
               )}
               <Button
                 size="icon-xs"
                 variant="ghost-muted"
-                aria-label={gt("Remove {name}", { name: staged.file.name })}
+                aria-label={gt`Remove ${{ name: staged.file.name }}`}
                 onClick={() => {
                   setError(null);
                   setFiles((current) => current.filter((candidate) => candidate !== staged));
@@ -801,8 +830,8 @@ function GuestComposer({
         </ul>
       ) : null}
       <textarea
-        aria-label={gt("Message", { $context: "message input" })}
-        placeholder={gt("Message", { $context: "message input" })}
+        aria-label={gt({ context: "message input" })`Message`}
+        placeholder={gt({ context: "message input" })`Message`}
         rows={2}
         maxLength={GUEST_MESSAGE_MAX_LENGTH}
         value={text}
@@ -817,7 +846,7 @@ function GuestComposer({
           type="file"
           multiple
           hidden
-          aria-label={gt("Files to attach")}
+          aria-label={gt`Files to attach`}
           onChange={(event) => {
             addFiles(Array.from(event.target.files ?? []));
             // The same file can be picked again after it is removed.
@@ -825,7 +854,7 @@ function GuestComposer({
           }}
         />
         <ComposerControl
-          aria-label={gt("Attach files")}
+          aria-label={gt`Attach files`}
           onClick={() => fileInputRef.current?.click()}
         >
           <ComposerControlIcon icon={PaperclipIcon} />
@@ -848,7 +877,7 @@ function GuestComposer({
         )}
         <button
           type="submit"
-          aria-label={gt("Send", { $context: "verb, sends the message" })}
+          aria-label={gt({ context: "verb, sends the message" })`Send`}
           disabled={sending || (text.trim() === "" && files.length === 0)}
           className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-message-action text-message-action-foreground shadow-xs hover:bg-message-action-hover focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-64"
         >

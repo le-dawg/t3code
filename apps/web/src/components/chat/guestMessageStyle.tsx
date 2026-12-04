@@ -16,14 +16,14 @@ export function GuestMessageName({
   const gt = useGT();
   return (
     <p className="me-1 text-2xs text-guest-foreground">
-      {autoApproved ? gt("{name} · Auto-approved", { name }) : name}
+      {autoApproved ? gt`${{ name }} · Auto-approved` : name}
       <span className="sr-only">
         {" "}
         {autoApproved
-          ? gt("(guest, auto-approved)", {
-              $context: "marks the sender of a message as an auto-approved guest",
-            })
-          : gt("(guest)", { $context: "marks the sender of a message as a guest" })}
+          ? gt({
+              context: "marks the sender of a message as an auto-approved guest",
+            })`(guest, auto-approved)`
+          : gt({ context: "marks the sender of a message as a guest" })`(guest)`}
       </span>
     </p>
   );

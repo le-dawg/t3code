@@ -131,7 +131,7 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
 
   const create = async () => {
     if (hasPendingMessages) {
-      Dialog.alert(gt("Guest messages are waiting"), m(PENDING_MESSAGES_NOTICE));
+      Dialog.alert(gt`Guest messages are waiting`, m(PENDING_MESSAGES_NOTICE));
       return;
     }
     setState({ status: "creating" });
@@ -161,13 +161,13 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
     const error = squashAtomCommandFailure(result);
     setState({
       status: "failed",
-      message: error instanceof Error ? error.message : gt("Could not create a guest link."),
+      message: error instanceof Error ? error.message : gt`Could not create a guest link.`,
     });
   };
 
   const copy = async (url: string) => {
     if (!(await tryCopyTextWithHaptic(url, { target: "guest link" }))) {
-      Dialog.alert(gt("Could not copy"), gt("Try again."));
+      Dialog.alert(gt`Could not copy`, gt`Try again.`);
       return;
     }
     setCopiedAtMs(Date.now());
@@ -177,7 +177,7 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
     // Android ignores `url`; iOS turns a `message` URL into plain text instead of a link preview.
     Share.share(Platform.OS === "ios" ? { url } : { message: url }).catch((cause: unknown) => {
       console.error("Failed to share guest link.", cause);
-      Dialog.alert(gt("Could not share the link"), gt("Copy it instead."));
+      Dialog.alert(gt`Could not share the link`, gt`Copy it instead.`);
     });
   };
 
@@ -218,7 +218,7 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
           <View className="flex-row gap-3">
             <View className="flex-1">
               <Button
-                label={copied ? gt("Copied") : gt("Copy")}
+                label={copied ? gt`Copied` : gt`Copy`}
                 icon={copied ? "checkmark" : "doc.on.doc"}
                 fullWidth
                 onPress={() => void copy(createdLink.url)}
@@ -226,7 +226,7 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
             </View>
             <View className="flex-1">
               <Button
-                label={gt("Share")}
+                label={gt`Share`}
                 icon="square.and.arrow.up"
                 tone="primary"
                 fullWidth
@@ -263,16 +263,14 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
             {!threadLoaded ? (
               <Text className="text-sm text-foreground-muted">
                 {threadDeleted
-                  ? gt("This thread was deleted.")
-                  : (threadLoadError ?? gt("Checking for an active link…"))}
+                  ? gt`This thread was deleted.`
+                  : (threadLoadError ?? gt`Checking for an active link…`)}
               </Text>
             ) : activeShare !== null ? (
               <Text className="text-sm text-foreground">
                 {activeShare.guestName !== null
-                  ? gt("{name} is a guest. A new link ends their access.", {
-                      name: activeShare.guestName,
-                    })
-                  : gt("A guest link is active. A new link ends the current one.")}
+                  ? gt`${{ name: activeShare.guestName }} is a guest. A new link ends their access.`
+                  : gt`A guest link is active. A new link ends the current one.`}
               </Text>
             ) : (
               <Text className="text-sm text-foreground">
@@ -286,8 +284,8 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
               <View className="gap-3 pt-1">
                 <SegmentedControl
                   options={[
-                    { value: "manual", label: gt("Manual") },
-                    { value: "trusted_auto", label: gt("Trusted auto") },
+                    { value: "manual", label: gt`Manual` },
+                    { value: "trusted_auto", label: gt`Trusted auto` },
                   ]}
                   selected={effectivePolicy}
                   onSelect={(value) => setApprovalPolicy(value)}
@@ -297,7 +295,7 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
                 {effectivePolicy === "trusted_auto" ? (
                   <>
                     <NumberField
-                      label={gt("Auto-approved turns")}
+                      label={gt`Auto-approved turns`}
                       min={GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS}
                       max={GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS}
                       value={effectiveMaxTurns}
@@ -306,7 +304,7 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
                     {allowedCeilingOptions.length > 1 ? (
                       <View className="gap-1.5">
                         <Text className="text-xs font-medium text-foreground">
-                          {gt("Permission ceiling")}
+                          {gt`Permission ceiling`}
                         </Text>
                         <SegmentedControl
                           options={allowedCeilingOptions.map((choice) => ({
@@ -325,16 +323,14 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
                 {threadExceedsCeiling ? (
                   <Notice
                     icon="exclamationmark.shield"
-                    message={gt(
-                      "Thread permission mode exceeds the auto-approval ceiling. Messages will wait for manual approval.",
-                    )}
+                    message={gt`Thread permission mode exceeds the auto-approval ceiling. Messages will wait for manual approval.`}
                   />
                 ) : null}
               </View>
             ) : null}
             <SecretTextInput
-              accessibilityLabel={gt("Optional passphrase")}
-              placeholder={gt("Passphrase (optional)")}
+              accessibilityLabel={gt`Optional passphrase`}
+              placeholder={gt`Passphrase (optional)`}
               value={passphrase}
               onChangeText={setPassphrase}
               onSubmitEditing={() => {}}
@@ -350,12 +346,12 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
           <Button
             label={
               creating
-                ? gt("Creating link…")
+                ? gt`Creating link…`
                 : state.status === "failed"
-                  ? gt("Try again")
+                  ? gt`Try again`
                   : activeShare !== null
-                    ? gt("Create new link")
-                    : gt("Create link")
+                    ? gt`Create new link`
+                    : gt`Create link`
             }
             tone="primary"
             fullWidth

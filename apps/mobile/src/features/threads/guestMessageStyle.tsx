@@ -13,13 +13,13 @@ export function GuestMessageName(props: {
     <Text
       accessibilityLabel={
         props.autoApproved
-          ? gt("{name} (guest, auto-approved)", { name: props.name })
-          : gt("{name} (guest)", { name: props.name })
+          ? gt`${{ name: props.name }} (guest, auto-approved)`
+          : gt`${{ name: props.name }} (guest)`
       }
       className="mb-1 pr-1 font-t3-medium text-2xs text-adaptive-fuchsia-600-300"
       numberOfLines={1}
     >
-      {props.autoApproved ? gt("{name} · Auto-approved", { name: props.name }) : props.name}
+      {props.autoApproved ? gt`${{ name: props.name }} · Auto-approved` : props.name}
     </Text>
   );
 }

@@ -19,7 +19,7 @@ import {
   type ThreadGuestShare,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { CheckIcon, CopyIcon, LockIcon, ShieldAlertIcon, UserIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -182,7 +182,7 @@ function GuestShareDialog({
     const error = squashAtomCommandFailure(result);
     setState({
       status: "failed",
-      message: error instanceof Error ? error.message : gt("Could not create a guest link."),
+      message: error instanceof Error ? error.message : gt`Could not create a guest link.`,
     });
   };
 
@@ -216,18 +216,14 @@ function GuestShareDialog({
           <div className="flex flex-col gap-3">
             {activeShare !== null && activeShare.policy?.approvalPolicy === "trusted_auto" ? (
               <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-                {gt("Current link: trusted auto-approval ({used}/{max} turns, max {mode}).", {
-                  used: activeShare.policy.autoApprovedTurnsUsed,
-                  max: activeShare.policy.maxAutoApprovedTurns,
-                  mode: m(runtimeModeConfig[activeShare.policy.maxRuntimeMode].label),
-                })}
-                {activeShare.requiresPassphrase ? ` ${gt("Passphrase protected.")}` : ""}
+                {gt`Current link: trusted auto-approval (${{ used: activeShare.policy.autoApprovedTurnsUsed }}/${{ max: activeShare.policy.maxAutoApprovedTurns }} turns, max ${{ mode: m(runtimeModeConfig[activeShare.policy.maxRuntimeMode].label) }}).`}
+                {activeShare.requiresPassphrase ? gt` Passphrase protected.` : ""}
                 {activeAutoStatus === "mode_ceiling"
-                  ? ` ${gt("Currently paused because thread mode exceeds ceiling.")}`
+                  ? gt` Currently paused because thread mode exceeds ceiling.`
                   : activeAutoStatus === "budget_exhausted"
-                    ? ` ${gt("Turn budget exhausted.")}`
+                    ? gt` Turn budget exhausted.`
                     : activeAutoStatus === "disabled"
-                      ? ` ${gt("Auto-approval is currently disabled in Settings.")}`
+                      ? gt` Auto-approval is currently disabled in Settings.`
                       : ""}
               </div>
             ) : null}
@@ -235,21 +231,21 @@ function GuestShareDialog({
               <div className="flex items-center gap-2">
                 <Input
                   readOnly
-                  aria-label={gt("Guest link")}
+                  aria-label={gt`Guest link`}
                   value={state.url}
                   onFocus={(event) => event.currentTarget.select()}
                 />
                 <Button size="sm" variant="outline" onClick={() => copyToClipboard(state.url)}>
                   {isCopied ? <CheckIcon /> : <CopyIcon />}
-                  {isCopied ? gt("Copied") : gt("Copy", { $context: "verb, copy the link" })}
+                  {isCopied ? gt`Copied` : gt({ context: "verb, copy the link" })`Copy`}
                 </Button>
               </div>
             ) : (
               <div className="flex flex-col gap-3">
                 <p className="text-muted-foreground text-sm">
                   {activeShare !== null
-                    ? gt("A new link ends the current one.")
-                    : gt("The link works once and expires in 24 hours.")}
+                    ? gt`A new link ends the current one.`
+                    : gt`The link works once and expires in 24 hours.`}
                 </p>
                 <label className="flex flex-col gap-1 text-xs">
                   <span className="font-medium text-foreground">
@@ -262,21 +258,21 @@ function GuestShareDialog({
                       if (value !== null && state.status !== "creating") setApprovalPolicy(value);
                     }}
                   >
-                    <SelectTrigger size="sm" aria-label={gt("Approval policy")}>
+                    <SelectTrigger size="sm" aria-label={gt`Approval policy`}>
                       <SelectValue>
                         {(value: GuestShareApprovalPolicy | null) =>
                           value === "trusted_auto"
-                            ? gt("Trusted auto-approval")
-                            : gt("Manual owner approval")
+                            ? gt`Trusted auto-approval`
+                            : gt`Manual owner approval`
                         }
                       </SelectValue>
                     </SelectTrigger>
                     <SelectPopup align="start" alignItemWithTrigger={false}>
-                      <SelectItem value="manual">{gt("Manual owner approval")}</SelectItem>
+                      <SelectItem value="manual">{gt`Manual owner approval`}</SelectItem>
                       <SelectItem value="trusted_auto" disabled={!autoApprovalAllowed}>
                         {autoApprovalAllowed
-                          ? gt("Trusted auto-approval")
-                          : gt("Trusted auto-approval (off in Labs)")}
+                          ? gt`Trusted auto-approval`
+                          : gt`Trusted auto-approval (off in Labs)`}
                       </SelectItem>
                     </SelectPopup>
                   </Select>
@@ -305,7 +301,7 @@ function GuestShareDialog({
                         }}
                       >
                         <NumberFieldGroup>
-                          <NumberFieldInput aria-label={gt("Auto-approved turn limit")} />
+                          <NumberFieldInput aria-label={gt`Auto-approved turn limit`} />
                         </NumberFieldGroup>
                       </NumberField>
                     </div>
@@ -320,7 +316,7 @@ function GuestShareDialog({
                           if (value !== null) setCustomMaxMode(value);
                         }}
                       >
-                        <SelectTrigger size="sm" aria-label={gt("Permission ceiling")}>
+                        <SelectTrigger size="sm" aria-label={gt`Permission ceiling`}>
                           <SelectValue>
                             {(value: RuntimeMode | null) =>
                               value ? m(runtimeModeConfig[value].label) : ""
@@ -345,13 +341,7 @@ function GuestShareDialog({
                   >
                     <ShieldAlertIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
                     <span>
-                      {gt(
-                        "Thread is in {threadMode}, above the {ceilingMode} ceiling. Messages will wait for manual approval until the thread mode is lowered.",
-                        {
-                          threadMode: m(runtimeModeConfig[thread.runtimeMode].label),
-                          ceilingMode: m(runtimeModeConfig[effectiveCeiling].label),
-                        },
-                      )}
+                      {gt`Thread is in ${{ threadMode: m(runtimeModeConfig[thread.runtimeMode].label) }}, above the ${{ ceilingMode: m(runtimeModeConfig[effectiveCeiling].label) }} ceiling. Messages will wait for manual approval until the thread mode is lowered.`}
                     </span>
                   </div>
                 ) : null}
@@ -365,8 +355,8 @@ function GuestShareDialog({
                     disabled={state.status === "creating"}
                     autoComplete="new-password"
                     maxLength={GUEST_PASSPHRASE_MAX_LENGTH}
-                    placeholder={gt("Leave empty for no passphrase")}
-                    aria-label={gt("Passphrase")}
+                    placeholder={gt`Leave empty for no passphrase`}
+                    aria-label={gt`Passphrase`}
                     value={passphrase}
                     onChange={(event) => setPassphrase(event.target.value)}
                   />
@@ -405,7 +395,7 @@ function GuestShareDialog({
                 onClick={() => void create()}
                 disabled={!canCreate || state.status === "creating" || hasPendingMessages}
               >
-                {state.status === "creating" ? gt("Creating...") : gt("Create link")}
+                {state.status === "creating" ? gt`Creating...` : gt`Create link`}
               </Button>
             </>
           )}
@@ -475,26 +465,23 @@ function GuestShareStatus({
   }
   const baseLabel =
     share.guestName !== null
-      ? gt("{guestName} is a guest", { guestName: share.guestName })
-      : gt("Guest link active");
+      ? gt`${{ guestName: share.guestName }} is a guest`
+      : gt`Guest link active`;
   if (share.policy?.approvalPolicy !== "trusted_auto") {
     return <span>{baseLabel}</span>;
   }
-  const quotaLabel = gt("{used}/{max} auto", {
-    used: share.policy.autoApprovedTurnsUsed,
-    max: share.policy.maxAutoApprovedTurns,
-  });
+  const quotaLabel = gt`${{ used: share.policy.autoApprovedTurnsUsed }}/${{ max: share.policy.maxAutoApprovedTurns }} auto`;
   return (
     <span>
       {baseLabel} ·{" "}
       {autoStatus === "active"
         ? quotaLabel
         : autoStatus === "mode_ceiling"
-          ? gt("auto paused (mode)")
+          ? gt`auto paused (mode)`
           : autoStatus === "budget_exhausted"
-            ? gt("auto limit reached")
+            ? gt`auto limit reached`
             : autoStatus === "disabled"
-              ? gt("auto paused")
+              ? gt`auto paused`
               : quotaLabel}
     </span>
   );
@@ -534,7 +521,7 @@ export function GuestPendingMessages({
     }),
   );
   if (share === null || pending.length === 0) return null;
-  const guestName = share.guestName ?? gt("Guest");
+  const guestName = share.guestName ?? gt`Guest`;
   const openImage = (attachment: ChatAttachment) => {
     const preview = buildExpandedImagePreview(
       images.map((image) => ({ ...image, previewUrl: imageUrlById.get(image.id) ?? "" })),
@@ -559,10 +546,13 @@ export function GuestPendingMessages({
   return (
     <ol
       className="chat-content-lane flex flex-col gap-4 pb-4"
-      aria-label={gt(
-        "{count, plural, one {{count} guest message waiting} other {{count} guest messages waiting}}",
+      aria-label={gt`${plural(
         { count: pending.length },
-      )}
+        {
+          one: part`${{ count: pending.length }} guest message waiting`,
+          other: part`${{ count: pending.length }} guest messages waiting`,
+        },
+      )}`}
       aria-live="polite"
     >
       {pending.map((message) => {
@@ -594,7 +584,7 @@ export function GuestPendingMessages({
                   size="xs"
                   variant="ghost-muted"
                   disabled={busy}
-                  aria-label={gt("Dismiss message from {guestName}", { guestName })}
+                  aria-label={gt`Dismiss message from ${{ guestName }}`}
                   onClick={() => void resolve(message.id, "dismiss")}
                 >
                   <T>Dismiss</T>
@@ -602,7 +592,7 @@ export function GuestPendingMessages({
                 <Button
                   size="xs"
                   disabled={busy}
-                  aria-label={gt("Send message from {guestName}", { guestName })}
+                  aria-label={gt`Send message from ${{ guestName }}`}
                   onClick={() => void resolve(message.id, "send")}
                 >
                   <T>Send</T>
