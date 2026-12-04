@@ -8,6 +8,10 @@ import type { ScopedSettingsPatch } from "./scopedSettings";
 
 const state = vi.hoisted(() => ({
   workflowsEnabled: true,
+  guestSharingEnabled: true,
+  guestSharingAutoApprovalEnabled: false,
+  guestSharingAutoApprovalDefaultMaxTurns: 5,
+  guestSharingAutoApprovalMaxRuntimeMode: "auto-accept-edits" as const,
   mixed: false,
   updateSettings: vi.fn<(patch: ScopedSettingsPatch) => void>(),
 }));
@@ -17,16 +21,26 @@ vi.mock(import("./useScopedSettings"), async (original) => ({
   useScopedSettings: (() => ({
     ...DEFAULT_UNIFIED_SETTINGS,
     workflowsEnabled: state.workflowsEnabled,
+    guestSharingEnabled: state.guestSharingEnabled,
+    guestSharingAutoApprovalEnabled: state.guestSharingAutoApprovalEnabled,
+    guestSharingAutoApprovalDefaultMaxTurns: state.guestSharingAutoApprovalDefaultMaxTurns,
+    guestSharingAutoApprovalMaxRuntimeMode: state.guestSharingAutoApprovalMaxRuntimeMode,
   })) as never,
   useScopedSettingsMixed: () => state.mixed,
   useUpdateScopedSettings: () => state.updateSettings,
 }));
 vi.mock(import("./settingsLayout"), async (original) => ({
   ...(await original()),
-  SettingsRow: ({ control }) => <div>{control}</div>,
+  SettingsRow: ({ control, title, children }) => (
+    <div>
+      {title ? <span>{title}</span> : null}
+      {control}
+      {children}
+    </div>
+  ),
 }));
 
-import { WorkflowSkippedRunsRow } from "./LabsSettingsPanel";
+import { GuestLinksRow, WorkflowSkippedRunsRow } from "./LabsSettingsPanel";
 
 describe("WorkflowSkippedRunsRow", () => {
   it("saves the number of skipped runs kept on blur and on Enter", async () => {
@@ -66,5 +80,40 @@ describe("WorkflowSkippedRunsRow", () => {
     state.workflowsEnabled = false;
     await using screen = await render(<WorkflowSkippedRunsRow />, { router: false });
     expect(screen.container.textContent).toBe("");
+  });
+});
+
+describe("GuestLinksRow auto-approval controls", () => {
+  it("toggles guestSharingAutoApprovalEnabled", async () => {
+    state.guestSharingEnabled = true;
+    state.guestSharingAutoApprovalEnabled = false;
+    state.guestSharingAutoApprovalDefaultMaxTurns = 5;
+    state.guestSharingAutoApprovalMaxRuntimeMode = "auto-accept-edits";
+    state.mixed = false;
+    state.updateSettings.mockReset();
+
+    await using screen = await render(<GuestLinksRow />, { router: false });
+    const autoToggle = screen.getByRole("switch", { name: "Guest auto-approval" });
+    await userEvent.click(autoToggle);
+    expect(state.updateSettings).toHaveBeenCalledWith({ guestSharingAutoApprovalEnabled: true });
+  });
+
+  it("edits turn cap and permission ceiling when auto-approval is on", async () => {
+    state.guestSharingEnabled = true;
+    state.guestSharingAutoApprovalEnabled = true;
+    state.guestSharingAutoApprovalDefaultMaxTurns = 5;
+    state.guestSharingAutoApprovalMaxRuntimeMode = "auto-accept-edits";
+    state.mixed = false;
+    state.updateSettings.mockReset();
+
+    await using screen = await render(<GuestLinksRow />, { router: false });
+    const turnInput = screen.getByRole("textbox", { name: "Default auto-approved turn limit" });
+    await expect.element(turnInput).toHaveValue("5");
+    await userEvent.clear(turnInput);
+    await userEvent.type(turnInput, "8");
+    await userEvent.keyboard("{Enter}");
+    expect(state.updateSettings).toHaveBeenLastCalledWith({
+      guestSharingAutoApprovalDefaultMaxTurns: 8,
+    });
   });
 });

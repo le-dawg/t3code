@@ -2,6 +2,7 @@ import {
   GUEST_MESSAGE_MAX_LENGTH,
   GUEST_HISTORY_ROUTE,
   GUEST_NAME_MAX_LENGTH,
+  GUEST_PASSPHRASE_MAX_LENGTH,
   GUEST_ROUTE_PREFIX,
   GUEST_SHARE_PARAM,
   GuestMessageId,
@@ -16,6 +17,11 @@ import {
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import {
+  EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+  nextEarlierHistoryContinuationBudget,
+} from "@t3tools/client-runtime/state/thread-history-merge";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { ArrowUpIcon, PaperclipIcon, XIcon } from "lucide-react";
 import {
   useEffect,
@@ -124,10 +130,20 @@ function takeGuestEntry(): GuestEntry {
   return capturedEntry;
 }
 
-const decodeErrorBody = Schema.decodeUnknownOption(Schema.Struct({ message: Schema.String }));
+const decodeErrorBody = Schema.decodeUnknownOption(
+  Schema.Struct({
+    message: Schema.String,
+    reason: Schema.optional(Schema.String),
+  }),
+);
 const decodeHistoryPage = Schema.decodeUnknownOption(
   Schema.toCodecJson(OrchestrationV2ThreadHistoryPage),
 );
+
+interface GuestPostFailure {
+  readonly message: string;
+  readonly reason?: string | undefined;
+}
 
 /** Resolves to the page, or to a message the guest can read. */
 async function fetchGuestHistoryPage(
@@ -152,11 +168,11 @@ async function fetchGuestHistoryPage(
   }
 }
 
-/** Resolves to null on success, or to a message the guest can read. */
+/** Resolves to null on success, or to an error payload the guest UI can inspect. */
 async function postGuest(
   path: "redeem" | `messages?${string}`,
   body: typeof GuestRedeemRequest.Encoded | FormData,
-): Promise<string | null> {
+): Promise<GuestPostFailure | null> {
   try {
     const response = await fetch(
       `${GUEST_ROUTE_PREFIX}/${path}`,
@@ -171,11 +187,11 @@ async function postGuest(
     if (response.ok) return null;
     const json: unknown = await response.json().catch(() => null);
     return Option.match(decodeErrorBody(json), {
-      onNone: () => m(msg("Something went wrong. Try again.")),
-      onSome: ({ message }) => message,
+      onNone: () => ({ message: m(msg("Something went wrong. Try again.")) }),
+      onSome: (decoded) => decoded,
     });
   } catch {
-    return m(msg("Could not reach the server."));
+    return { message: m(msg("Could not reach the server.")) };
   }
 }
 
@@ -267,6 +283,7 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
     readonly cursor: string;
     readonly error: string | null;
   } | null>(null);
+  const snapshotGenRef = useRef(0);
   const historyCursor = stream.historyCursor;
   // A load for an older cursor is stale: a page or a reconnect snapshot moved the cursor on.
   const currentLoad = historyLoad?.cursor === historyCursor ? historyLoad : null;
@@ -274,10 +291,34 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
   const historyError = currentLoad?.error ?? null;
   const loadEarlier = async () => {
     if (historyCursor === null || loadingHistory) return;
-    setHistoryLoad({ cursor: historyCursor, error: null });
-    const result = await fetchGuestHistoryPage(shareId, historyCursor);
-    if (typeof result === "string") setHistoryLoad({ cursor: historyCursor, error: result });
-    else dispatch({ type: "history-page", cursor: historyCursor, page: result });
+    const startGen = snapshotGenRef.current;
+    let cursor = historyCursor;
+    let continuationBudget = EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET;
+    while (true) {
+      const request = { cursor, error: null };
+      setHistoryLoad(request);
+      const result = await fetchGuestHistoryPage(shareId, cursor);
+      if (snapshotGenRef.current !== startGen) return;
+      if (typeof result === "string") {
+        setHistoryLoad((current) =>
+          current === request ? { ...request, error: result } : current,
+        );
+        return;
+      }
+      if (result.hasMoreHistory && result.nextCursor === cursor) {
+        const error = m(msg("Could not load earlier turns. Try again."));
+        setHistoryLoad((current) => (current === request ? { ...request, error } : current));
+        return;
+      }
+      dispatch({ type: "history-page", cursor, page: result });
+      const nextBudget = nextEarlierHistoryContinuationBudget(result, continuationBudget);
+      if (nextBudget === null || result.nextCursor === null) {
+        setHistoryLoad((current) => (current === request ? null : current));
+        return;
+      }
+      continuationBudget = nextBudget;
+      cursor = result.nextCursor;
+    }
   };
   const historyControls: MessagesTimelineHistoryControls | undefined =
     historyCursor === null
@@ -302,13 +343,20 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
     source.addEventListener("message", (message) => {
       const event = parseGuestStreamEvent(message.data);
       if (event === null) return;
+      if (event.type === "thread" && event.item.kind === "snapshot") {
+        snapshotGenRef.current += 1;
+        setHistoryLoad(null);
+      }
       dispatch(event);
       if (event.type === "ended") source.close();
     });
     source.addEventListener("error", () => {
       if (source.readyState === EventSource.CLOSED) setRejected(true);
     });
-    return () => source.close();
+    return () => {
+      snapshotGenRef.current += 1;
+      source.close();
+    };
   }, [shareId]);
 
   if (stream.ended || (rejected && stream.view !== null)) {
@@ -354,6 +402,9 @@ function NameForm({
 }) {
   const gt = useGT();
   const [name, setName] = useState("");
+  const [passphrase, setPassphrase] = useState("");
+  const [showPassphrase, setShowPassphrase] = useState(false);
+  const [passphraseRequired, setPassphraseRequired] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async (event: FormEvent) => {
@@ -361,10 +412,27 @@ function NameForm({
     const trimmed = name.trim();
     if (trimmed === "" || submitting) return;
     setSubmitting(true);
-    const failure = await postGuest("redeem", { credential, name: trimmed });
+    setError(null);
+    const trimmedPassphrase = passphrase.trim();
+    const failure = await postGuest("redeem", {
+      credential,
+      name: trimmed,
+      ...(trimmedPassphrase.length > 0 ? { passphrase: trimmedPassphrase } : {}),
+    });
     setSubmitting(false);
-    if (failure === null) onJoined();
-    else setError(failure);
+    if (failure === null) {
+      onJoined();
+      return;
+    }
+    if (
+      failure.reason === "passphrase_required" ||
+      failure.reason === "invalid_passphrase" ||
+      failure.reason === "passphrase_rate_limited"
+    ) {
+      setShowPassphrase(true);
+      setPassphraseRequired(true);
+    }
+    setError(failure.message);
   };
   return (
     <form className="m-auto flex w-full max-w-xs flex-col gap-3 p-6" onSubmit={submit}>
@@ -382,24 +450,73 @@ function NameForm({
           onChange={(event) => setName(event.target.value)}
         />
       </label>
+      {showPassphrase ? (
+        <label className="flex flex-col gap-1.5 text-sm" htmlFor="guest-passphrase">
+          {gt`Passphrase`}
+          <Input
+            id="guest-passphrase"
+            type="password"
+            autoFocus
+            autoComplete="current-password"
+            maxLength={GUEST_PASSPHRASE_MAX_LENGTH}
+            value={passphrase}
+            onChange={(event) => setPassphrase(event.target.value)}
+          />
+        </label>
+      ) : (
+        <button
+          type="button"
+          className="self-start text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+          onClick={() => setShowPassphrase(true)}
+        >
+          <T>Have a passphrase?</T>
+        </button>
+      )}
       {error !== null ? (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       ) : null}
-      <Button type="submit" disabled={submitting || name.trim() === ""}>
+      <Button
+        type="submit"
+        disabled={
+          submitting || name.trim() === "" || (passphraseRequired && passphrase.trim() === "")
+        }
+      >
         <T context="verb, join a shared thread">Join</T>
       </Button>
       <p className="text-xs text-muted-foreground">
-        <T>The owner sees your name and approves each message before the agent gets it.</T>
+        <T>The owner sets whether messages run automatically or wait for manual approval.</T>
       </p>
     </form>
   );
 }
 
+function guestAutoApprovalBannerText(
+  view: GuestShareView,
+  gt: ReturnType<typeof useGT>,
+): string | null {
+  if (view.approvalPolicy !== "trusted_auto") return null;
+  const max = view.maxAutoApprovedTurns ?? 0;
+  const used = view.autoApprovedTurnsUsed ?? 0;
+  const remaining = Math.max(0, max - used);
+  switch (view.autoApprovalStatus) {
+    case "active":
+      return gt`Trusted auto-approval · ${{ remaining }}/${{ max }} turns left`;
+    case "budget_exhausted":
+      return gt`Auto-approval limit reached (${{ used }}/${{ max }}) · owner approves next messages`;
+    case "mode_ceiling":
+      return gt`Auto-approval paused by thread permissions · owner approves messages`;
+    case "disabled":
+      return gt`Auto-approval paused by host · owner approves messages`;
+    default:
+      return null;
+  }
+}
+
 /** The owner's timeline, read-only, with the guest's own messages and composer below it. */
 function GuestThread({
-  view: { shareId, title, expiresAt, messages, model },
+  view,
   projection,
   awaitingRowIds,
   historyControls,
@@ -409,6 +526,9 @@ function GuestThread({
   readonly awaitingRowIds: GuestStreamState["awaitingRowIds"];
   readonly historyControls: MessagesTimelineHistoryControls | undefined;
 }) {
+  const { shareId, title, expiresAt, messages, model } = view;
+  const gt = useGT();
+  const autoApprovalNotice = guestAutoApprovalBannerText(view, gt);
   // Files load through the guest route.
   const [attachmentUrls] = useState(() => createGuestAttachmentUrls(shareId));
   // Expanded rows read detail and command output through the guest routes.
@@ -426,6 +546,11 @@ function GuestThread({
     <>
       <header className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-2.5">
         <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{title}</h1>
+        {autoApprovalNotice !== null ? (
+          <span className="hidden shrink-0 rounded-full border border-border bg-muted/50 px-2.5 py-0.5 text-xs text-muted-foreground sm:inline-flex">
+            {autoApprovalNotice}
+          </span>
+        ) : null}
         <ExpiryLabel expiresAt={expiresAt} />
       </header>
       <HostImageUrlContext value={hostImageUrl}>
@@ -454,7 +579,13 @@ function GuestThread({
         >
           {({ scrollToEnd }) => (
             <div className={cn(LANE, "shrink-0 pb-4")}>
-              <GuestComposer shareId={shareId} model={model} onSent={scrollToEnd} />
+              <GuestComposer
+                shareId={shareId}
+                model={model}
+                autoApprovalNotice={autoApprovalNotice}
+                autoApprovalActive={view.autoApprovalStatus === "active"}
+                onSent={scrollToEnd}
+              />
             </div>
           )}
         </ReadOnlyThreadTimeline>
@@ -515,7 +646,11 @@ function UnplacedGuestMessage({
         />
         {message.text ? <span>{message.text}</span> : null}
       </div>
-      <p className="me-1 text-2xs text-muted-foreground">{m(STATUS_LABEL[message.status])}</p>
+      <p className="me-1 text-2xs text-muted-foreground">
+        {message.status === "sent" && message.autoApproved === true
+          ? gt`Auto-approved`
+          : m(STATUS_LABEL[message.status])}
+      </p>
     </div>
   );
 }
@@ -570,15 +705,20 @@ function StagedImage({ file }: { readonly file: File }) {
 function GuestComposer({
   shareId,
   model,
+  autoApprovalNotice,
+  autoApprovalActive,
   onSent,
 }: {
   readonly shareId: GuestShareView["shareId"];
   readonly model: GuestThreadModel;
+  readonly autoApprovalNotice: string | null;
+  readonly autoApprovalActive: boolean;
   /** The guest's own message comes into view even if they had scrolled up, as the owner's does. */
   readonly onSent: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
+  const locale = useFormattingLocale();
   const [text, setText] = useState("");
   const [files, setFiles] = useState<ReadonlyArray<StagedFile>>([]);
   const [sending, setSending] = useState(false);
@@ -613,7 +753,7 @@ function GuestComposer({
       form,
     );
     setSending(false);
-    setError(failure);
+    setError(failure?.message ?? null);
     // Keep anything typed or attached while the request was in flight.
     if (failure === null) {
       onSent();
@@ -670,7 +810,7 @@ function GuestComposer({
                   <PierreEntryIcon pathValue={staged.file.name} kind="file" theme={resolvedTheme} />
                   <span className="max-w-40 truncate">{staged.file.name}</span>
                   <span className="shrink-0 text-xs text-muted-foreground">
-                    {formatAttachmentSize(staged.file.size, m)}
+                    {formatAttachmentSize(staged.file.size, m, locale)}
                   </span>
                 </span>
               )}
@@ -726,7 +866,13 @@ function GuestComposer({
           </p>
         ) : (
           <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-            <T>The owner approves each message</T>
+            {autoApprovalNotice !== null ? (
+              autoApprovalNotice
+            ) : autoApprovalActive ? (
+              <T>Messages auto-send within the link limit</T>
+            ) : (
+              <T>The owner approves each message</T>
+            )}
           </p>
         )}
         <button

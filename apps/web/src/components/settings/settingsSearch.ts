@@ -572,6 +572,17 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta share guest invite link teammate watch t3 connect tunnel")],
   },
   {
+    id: "guest-auto-approval",
+    title: msg("Guest auto-approval"),
+    to: "/settings/labs",
+    targetId: "guest-links",
+    searchTerms: [
+      msg(
+        "beta trusted guest links auto approve turn cap runtime mode ceiling permissions passphrase",
+      ),
+    ],
+  },
+  {
     id: "linked-environments-beta",
     title: msg("Linked environments"),
     to: "/settings/labs",
@@ -694,7 +705,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "speech-post-processing",
     title: msg("Clean up transcripts"),
     to: "/settings/voice",
-    searchTerms: [msg("speech transcription polish clean provider prompt post-processing")],
+    searchTerms: [
+      msg("Cleanup"),
+      msg("speech transcription polish clean provider prompt post-processing"),
+    ],
   },
   {
     id: "speech-models",
@@ -1303,6 +1317,8 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/source-control",
     scope: "environment-defaults",
     searchTerms: [
+      msg("Version Control"),
+      msg("Server environment"),
       `version control git ${SOURCE_CONTROL_HOST_TERMS} hosting integrations credentials scan server environment`,
     ],
   },

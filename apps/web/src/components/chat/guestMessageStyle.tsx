@@ -6,14 +6,24 @@ export function guestBubbleClassName(pending: boolean): string {
 }
 
 /** The guest's name above their message, where "Sent by T3 Code" sits for server messages. */
-export function GuestMessageName({ name }: { readonly name: string }) {
+export function GuestMessageName({
+  name,
+  autoApproved = false,
+}: {
+  readonly name: string;
+  readonly autoApproved?: boolean;
+}) {
   const gt = useGT();
   return (
     <p className="me-1 text-2xs text-guest-foreground">
-      {name}
+      {autoApproved ? gt`${{ name }} · Auto-approved` : name}
       <span className="sr-only">
         {" "}
-        {gt({ context: "marks the sender of a message as a guest" })`(guest)`}
+        {autoApproved
+          ? gt({
+              context: "marks the sender of a message as an auto-approved guest",
+            })`(guest, auto-approved)`
+          : gt({ context: "marks the sender of a message as a guest" })`(guest)`}
       </span>
     </p>
   );

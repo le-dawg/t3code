@@ -974,7 +974,10 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
       {/* The row's heading already names the guest for screen readers. */}
       {userMessage.guestName !== undefined ? (
         <div aria-hidden>
-          <GuestMessageName name={userMessage.guestName} />
+          <GuestMessageName
+            name={userMessage.guestName}
+            autoApproved={userMessage.guestAutoApproved === true}
+          />
         </div>
       ) : null}
       {(row.message.inputIntent === "steer" ||
@@ -989,7 +992,13 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         <div className="flex max-w-[80%] justify-end">
           {/* The heading leads the media so screen readers reach it before the images. */}
           <MessageAuthorHeading>
-            {gt({ context: "author of the user's own message" })`You`}
+            {folded
+              ? senderLabel
+              : userMessage.guestName === undefined
+                ? gt({ context: "author of the user's own message" })`You`
+                : userMessage.guestAutoApproved === true
+                  ? gt`${{ name: userMessage.guestName }} (guest, auto-approved)`
+                  : gt`${{ name: userMessage.guestName }} (guest)`}
           </MessageAuthorHeading>
           {mediaBlock}
         </div>
@@ -1015,7 +1024,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               ? senderLabel
               : userMessage.guestName === undefined
                 ? gt({ context: "author of the user's own message" })`You`
-                : gt`${{ name: userMessage.guestName }} (guest)`}
+                : userMessage.guestAutoApproved === true
+                  ? gt`${{ name: userMessage.guestName }} (guest, auto-approved)`
+                  : gt`${{ name: userMessage.guestName }} (guest)`}
           </MessageAuthorHeading>
         )}
         {folded ? (

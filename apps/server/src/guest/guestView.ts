@@ -1,9 +1,18 @@
-import type {
-  GuestShareView,
-  GuestThreadModel,
-  OrchestrationV2AppThread,
-  ServerProvider,
+import {
+  clampGuestRuntimeMode,
+  computeGuestShareAutoApprovalStatus,
+  resolveGuestSharePolicy,
+  type GuestShareView,
+  type GuestThreadModel,
+  type OrchestrationV2AppThread,
+  type RuntimeMode,
+  type ServerProvider,
 } from "@t3tools/contracts";
+
+export interface GuestViewAutoApprovalContext {
+  readonly autoApprovalEnabled: boolean;
+  readonly maxRuntimeMode: RuntimeMode;
+}
 
 /** The thread's model as the owner's composer labels it, from the configured providers. */
 export function guestThreadModel(
@@ -24,9 +33,11 @@ export function guestThreadModel(
 export function guestShareView(
   thread: OrchestrationV2AppThread,
   model: GuestThreadModel,
+  autoApproval?: GuestViewAutoApprovalContext,
 ): GuestShareView | null {
   const share = thread.guestShare;
   if (!share || share.guestName === null) return null;
+  const policy = share.policy;
   return {
     shareId: share.id,
     title: thread.title,
@@ -34,5 +45,22 @@ export function guestShareView(
     expiresAt: share.expiresAt,
     messages: share.messages,
     model,
+    ...(policy === undefined
+      ? {}
+      : {
+          approvalPolicy: policy.approvalPolicy,
+          autoApprovalStatus: computeGuestShareAutoApprovalStatus({
+            share,
+            threadRuntimeMode: thread.runtimeMode,
+            autoApprovalEnabled: autoApproval?.autoApprovalEnabled ?? false,
+            globalMaxRuntimeMode: autoApproval?.maxRuntimeMode ?? policy.maxRuntimeMode,
+          }),
+          maxAutoApprovedTurns: policy.maxAutoApprovedTurns,
+          autoApprovedTurnsUsed: policy.autoApprovedTurnsUsed,
+          maxRuntimeMode: clampGuestRuntimeMode(
+            resolveGuestSharePolicy(share).maxRuntimeMode,
+            autoApproval?.maxRuntimeMode ?? policy.maxRuntimeMode,
+          ),
+        }),
   };
 }

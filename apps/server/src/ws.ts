@@ -34,10 +34,13 @@ import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
 import {
+  ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS,
   AcpRegistryOperationError,
   CommandId,
+  ProjectId,
   authScopeResponse,
   AuthAccessStreamError,
+  AuthAccessWriteScope,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
@@ -2428,6 +2431,13 @@ export const layerWsRpc = (
                         message: cause.message,
                         cause,
                       }),
+                    ThreadLaunchRepositoryUnusableError: (cause) =>
+                      new OrchestrationV2ThreadLaunchError({
+                        commandId: input.commandId,
+                        projectId: input.projectId,
+                        message: cause.message,
+                        cause,
+                      }),
                     TaskFolderError: (cause) =>
                       new OrchestrationV2ThreadLaunchError({
                         commandId: input.commandId,
@@ -2995,9 +3005,37 @@ export const layerWsRpc = (
                 )
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
+            const validateAccessControlledOverrides = Effect.fnUntraced(function* (
+              currentSettings: ServerSettings,
+            ) {
+              if (
+                currentSession.scopes.includes(AuthAccessWriteScope) ||
+                nextPatch.projectSettingsOverrides === undefined
+              ) {
+                return;
+              }
+              for (const [projectId, entry] of Object.entries(nextPatch.projectSettingsOverrides)) {
+                const stored = currentSettings.projectSettingsOverrides[projectId as ProjectId];
+                const touchesAccess =
+                  entry === null
+                    ? ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS.some(
+                        (key) => stored?.[key] !== undefined,
+                      )
+                    : ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS.some(
+                        (key) => entry[key] !== undefined,
+                      );
+                if (touchesAccess) {
+                  return yield* rpcAuthorizationError(AuthAccessWriteScope);
+                }
+              }
+            });
             const settings = yield* providerInstanceMutation === undefined
-              ? serverSettings.updateSettings(nextPatch)
-              : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
+              ? serverSettings.updateSettings(nextPatch, {
+                  validate: validateAccessControlledOverrides,
+                })
+              : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch, {
+                  validate: validateAccessControlledOverrides,
+                });
             return ServerSettings.redactServerSettingsForClient(settings, settingsClient);
           }),
         [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
@@ -3868,12 +3906,10 @@ export const layerWsRpc = (
                 initialConfig,
                 liveUpdates,
                 {
-                  resolveAvailableEditors: () =>
-                    Fiber.join(editorResult).pipe(Effect.map((value) => value.availableEditors)),
+                  // The snapshot may hold stale editors from an expired cache; deliver its refresh.
+                  resolveAvailableEditors: () => externalLauncher.resolveSettledAvailableEditors(),
                   resolveFileManagerRevealKind: () =>
-                    Fiber.join(editorResult).pipe(
-                      Effect.map((value) => value.shellRevealInFileManagerKind),
-                    ),
+                    externalLauncher.resolveSettledFileManagerRevealKind(),
                 },
                 {
                   resolveTargets: () => Fiber.join(remoteTargets),

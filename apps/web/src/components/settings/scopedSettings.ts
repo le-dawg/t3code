@@ -1,5 +1,6 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
+  ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS,
   ClientSettingsSchema,
   type ClientSettingsPatch,
   type EnvironmentId,
@@ -11,6 +12,7 @@ import {
   type ProjectId,
   type ProjectScopedServerSettingKey,
   type ProjectSettingsOverrides,
+  type ProjectSettingsOverridesPatch,
   ServerSettings,
   type T3ProjectFile,
   type ServerSettingsPatch,
@@ -262,7 +264,7 @@ function projectOverrideWrites(
     current: ProjectSettingsOverrides,
     settings: ServerSettings,
     projectId: ProjectId,
-  ) => ProjectSettingsOverrides | null,
+  ) => ProjectSettingsOverridesPatch | null,
 ): ScopedServerWrite[] {
   const byId = new Map(environments.map((environment) => [environment.environmentId, environment]));
   const writes = new Map<EnvironmentId, ScopedServerWrite>();
@@ -333,6 +335,11 @@ export function planScopedSettingsPatch(
               // value.
               const effective = resolveProjectSettings(settings, projectId).settings;
               const next: Record<string, unknown> = { ...current };
+              for (const key of ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS) {
+                if (!(key in serverPatch)) {
+                  delete next[key];
+                }
+              }
               for (const [key, value] of Object.entries<unknown>(serverPatch)) {
                 if (key === "worktreeCleanup" && serverPatch.worktreeCleanup != null) {
                   next[key] =
@@ -352,7 +359,11 @@ export function planScopedSettingsPatch(
                   value === null &&
                   !isNullableProjectSettingsOverride(key as ProjectScopedServerSettingKey)
                 ) {
-                  delete next[key];
+                  if (ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS.includes(key as any)) {
+                    next[key] = null;
+                  } else {
+                    delete next[key];
+                  }
                   continue;
                 }
                 const base: unknown = effective[key as keyof ServerSettings];

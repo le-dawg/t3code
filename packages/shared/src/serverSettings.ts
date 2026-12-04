@@ -1,5 +1,6 @@
 import type { ModelPreferences } from "@t3tools/contracts/settings";
 import {
+  ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS,
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
@@ -17,6 +18,7 @@ import {
   type ProjectId,
   type ProjectScopedServerSettingKey,
   ProjectSettingsOverrides,
+  type ProjectSettingsOverridesPatch,
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
@@ -270,10 +272,10 @@ function pickOverrideKeys(entry: ProjectSettingsOverrides | undefined, known: bo
   );
 }
 
-// Older clients omit providerInstances during whole-entry replacement; preserve it to avoid wiping overrides.
+// Older clients omit providerInstances during whole-entry replacement; preserve it and access-controlled overrides to avoid wiping them.
 function mergeProjectSettingsOverridesPatch(
   current: Readonly<Record<string, ProjectSettingsOverrides>>,
-  patch: Readonly<Record<string, ProjectSettingsOverrides | null>>,
+  patch: Readonly<Record<string, ProjectSettingsOverridesPatch | null>>,
 ): Record<string, ProjectSettingsOverrides> {
   const next = new Map(Object.entries(current));
   for (const [projectId, entry] of Object.entries(patch)) {
@@ -281,15 +283,24 @@ function mergeProjectSettingsOverridesPatch(
       next.delete(projectId);
       continue;
     }
-    const storedProviderInstances = current[projectId]?.providerInstances;
-    next.set(projectId, {
+    const stored = current[projectId];
+    const storedProviderInstances = stored?.providerInstances;
+    const merged: Record<string, unknown> = {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
-      ...pickOverrideKeys(current[projectId], false),
-      ...pickOverrideKeys(entry, true),
+      ...pickOverrideKeys(stored, false),
+      ...pickOverrideKeys(entry as ProjectSettingsOverrides, true),
       ...(Object.hasOwn(entry, "providerInstances") || storedProviderInstances === undefined
         ? {}
         : { providerInstances: storedProviderInstances }),
-    });
+    };
+    for (const key of ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS) {
+      if (Object.hasOwn(entry, key)) {
+        if (entry[key] === null) delete merged[key];
+      } else if (stored?.[key] !== undefined) {
+        merged[key] = stored[key];
+      }
+    }
+    next.set(projectId, merged as ProjectSettingsOverrides);
   }
   return Object.fromEntries(next);
 }
@@ -336,7 +347,7 @@ function translateLegacyProjectOverridePatch(
   }
   const currentEntries: Readonly<Record<string, ProjectSettingsOverrides>> =
     current.projectSettingsOverrides;
-  const entries = new Map<string, ProjectSettingsOverrides | null>(
+  const entries = new Map<string, ProjectSettingsOverridesPatch | null>(
     Object.entries(rest.projectSettingsOverrides ?? {}),
   );
   // Canonical entries outrank legacy maps, including deliberately omitted keys.
@@ -348,13 +359,13 @@ function translateLegacyProjectOverridePatch(
     if (map === undefined) return;
     for (const [projectId, value] of Object.entries(map)) {
       if (canonicalProjectIds.has(projectId)) continue;
-      const entry: ProjectSettingsOverrides = {
+      const entry: ProjectSettingsOverridesPatch = {
         ...(entries.get(projectId) ?? currentEntries[projectId]),
       };
       if (value === null || value === undefined) {
-        delete entry[key];
+        delete (entry as Record<string, unknown>)[key];
       } else {
-        entry[key] = value;
+        (entry as Record<string, unknown>)[key] = value;
       }
       entries.set(projectId, Object.keys(entry).length === 0 ? null : entry);
     }

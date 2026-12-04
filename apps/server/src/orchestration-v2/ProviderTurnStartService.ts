@@ -1,4 +1,4 @@
-import { WORKSPACE_MISSING_ERROR_CODE } from "@t3tools/contracts";
+import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -19,6 +19,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   isDeliveredProviderTurn,
+  isRuntimeModeAbove,
   parseGoalCommand,
   RunId,
   RunAttemptId,
@@ -973,11 +974,19 @@ export const layer: Layer.Layer<
       const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
       if (recreateResult._tag === "Failure") {
         if (input.willRetry === true) return yield* recreateResult.failure;
+        const { worktreePath } = projection.thread;
+        // Git can refuse the checkout, e.g. while the branch is checked out in the project folder.
+        // A folder still missing gets the same recovery as one the provider finds missing.
+        const stillMissing =
+          worktreePath !== null &&
+          !(yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true)));
         yield* settleStartFailure({
           signal: "worktree-recreate-failure",
           title: "Couldn't recreate thread workspace",
           error: recreateResult.failure,
-          message: recreateResult.failure.message,
+          ...(stillMissing
+            ? { code: WORKSPACE_MISSING_ERROR_CODE, message: missingWorkspaceMessage(worktreePath) }
+            : { message: recreateResult.failure.message }),
         });
         return;
       }
@@ -1085,6 +1094,28 @@ export const layer: Layer.Layer<
         return;
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
+      const userMessage = projection.messages.find(
+        (candidate) => candidate.id === run.userMessageId,
+      );
+      const guestAttribution = userMessage?.context?.guest;
+      if (
+        guestAttribution?.autoApproved === true &&
+        guestAttribution.maxRuntimeMode !== undefined &&
+        isRuntimeModeAbove(projection.thread.runtimeMode, guestAttribution.maxRuntimeMode)
+      ) {
+        yield* settleStartFailure({
+          signal: "runtime-mode-above-ceiling",
+          title: "Thread mode exceeds trusted guest link ceiling",
+          error: new RuntimePolicy.RuntimePolicyAboveCeilingError({
+            threadId: projection.thread.id,
+            mode: "runtimeMode",
+            runtimeMode: projection.thread.runtimeMode,
+            maxRuntimeMode: guestAttribution.maxRuntimeMode,
+          }),
+          message: `Thread mode ${projection.thread.runtimeMode} exceeds the trusted guest link ceiling ${guestAttribution.maxRuntimeMode}. Owner approval is required.`,
+        });
+        return;
+      }
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
@@ -1556,6 +1587,7 @@ export const layer: Layer.Layer<
           ...loadedProviderThread,
           contextUsage: handoffUsage,
         };
+        const messagesById = new Map(projection.messages.map((message) => [message.id, message]));
         const missedRuns = projection.runs.filter(
           (source) =>
             source.ordinal < run.ordinal &&
@@ -1563,7 +1595,8 @@ export const layer: Layer.Layer<
             (source.status === "failed" ||
               source.status === "interrupted" ||
               (source.status === "cancelled" && droppedAttemptIds.has(source.activeAttemptId))) &&
-            !deliveredAttemptIds.has(source.activeAttemptId),
+            !deliveredAttemptIds.has(source.activeAttemptId) &&
+            messagesById.get(source.userMessageId)?.context?.guest === undefined,
         );
         const missedRunIds = new Set(missedRuns.map((source) => source.id));
         return {
@@ -1601,7 +1634,10 @@ export const layer: Layer.Layer<
                   ...missedRunIds,
                 ])).filter((item) => item.runId !== null && missedRunIds.has(item.runId));
           const missedItems = missedHistory.filter(
-            (item) => !coveredItemIds.has(item.id) && historicalMessage(item) !== null,
+            (item) =>
+              !coveredItemIds.has(item.id) &&
+              historicalMessage(item) !== null &&
+              (item.type !== "user_message" || item.context?.guest === undefined),
           );
           // The resume fallback summary already covers every earlier run in order. A
           // retry copy after it would rank older missed requests as the newest history.
@@ -1643,6 +1679,7 @@ export const layer: Layer.Layer<
           }
           const attachments = missedHistory.flatMap((item) =>
             item.type === "user_message" &&
+            item.context?.guest === undefined &&
             item.runId !== null &&
             (runsById.get(item.runId)?.ordinal ?? 0) > lastPromptOrdinal
               ? item.attachments

@@ -82,6 +82,9 @@ import {
   RunId,
   RUN_STOPPED_BY_USER_REASON,
   RuntimeMode,
+  clampGuestRuntimeMode,
+  computeGuestShareAutoApprovalStatus,
+  resolveGuestSharePolicy,
   ThreadLinkedPullRequest,
   ThreadId,
   TurnItemId,
@@ -89,6 +92,7 @@ import {
   managedRuntimeModeCeilingMessage,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
@@ -173,6 +177,7 @@ import { EventSinkV2 } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
+  guestShareAfterCeilingExceeded,
   releasedGuestAttachmentIds,
   withoutGuestAttribution,
   decideGuestShareCommand,
@@ -2660,6 +2665,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
+        omitOlderCompletedRuns: true,
         keepRunIds: [options?.failedRunId, options?.endedRunId, options?.queuedRunId].flatMap(
           (runId) => (runId === undefined ? [] : [runId]),
         ),
@@ -2722,6 +2728,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
+      const guestAttribution = queuedMessage?.context?.guest;
+      if (
+        guestAttribution?.autoApproved === true &&
+        guestAttribution.maxRuntimeMode !== undefined &&
+        isRuntimeModeAbove(projection.thread.runtimeMode, guestAttribution.maxRuntimeMode)
+      ) {
+        const now = yield* DateTime.now;
+        const updatedThread = guestShareAfterCeilingExceeded(
+          projection.thread,
+          guestAttribution,
+          now,
+        );
+        yield* writeSystemEvents([
+          ...queuedRunCancellationEvents(projection, storedQueuedRun, now),
+          ...(updatedThread !== projection.thread
+            ? [
+                {
+                  type: "thread.guest-share-updated" as const,
+                  threadId,
+                  providerInstanceId: updatedThread.providerInstanceId,
+                  occurredAt: now,
+                  payload: updatedThread,
+                },
+              ]
+            : []),
+        ]);
+        return;
+      }
       const modelSelection = queuedRunModelSelection(projection, storedQueuedRun);
       const queuedRun = {
         ...storedQueuedRun,
@@ -4571,6 +4605,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ]);
   };
 
+  const releaseGuestPassphrase = (
+    command: { readonly commandId: CommandId; readonly threadId: ThreadId },
+    before: OrchestrationV2AppThread["guestShare"],
+    after: OrchestrationV2AppThread["guestShare"],
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  ) =>
+    before?.requiresPassphrase === true && before.id !== after?.id
+      ? Ref.update(effects, (existing) => [
+          ...existing,
+          {
+            id: `effect:${command.commandId}:guest-passphrase.cleanup`,
+            commandId: command.commandId,
+            threadId: command.threadId,
+            request: { type: "guest-passphrase.cleanup", shareId: before.id },
+          } satisfies PendingOrchestrationEffectV2,
+        ])
+      : Effect.void;
+
   const dispatchGuestShare = Effect.fn("orchestrationV2.dispatch.guestShare")(function* (
     command: GuestShareCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -4612,6 +4664,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: decided.success,
     });
     yield* releaseGuestAttachments(command, thread.guestShare, decided.success.guestShare, effects);
+    yield* releaseGuestPassphrase(command, thread.guestShare, decided.success.guestShare, effects);
   });
 
   // Emitted before the message so the send and the status change commit together, and so
@@ -6026,6 +6079,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     // Archiving ends the guest share, so its waiting files go too.
     yield* releaseGuestAttachments(command, thread.guestShare, updatedThread.guestShare, effects);
+    yield* releaseGuestPassphrase(command, thread.guestShare, updatedThread.guestShare, effects);
 
     if (
       command.type === "thread.model-selection.set" &&
@@ -7661,26 +7715,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     yield* ensureWithinTurnInputLimit(command, command.text);
-    // Every run is read, but attempts, nodes, messages, provider turns and prompts only for the
-    // live, latest and named runs. An idle compaction reads in full:
-    // its busy check below looks for a delegated result's message under any old run.
+    const keepRunIds = [
+      command.manualContinuationOfRunId,
+      command.restartContinuationOfRunId,
+      command.usageLimitContinuationOfRunId,
+      command.steerFollowUpOfRunId,
+      command.delegatedCompletion?.parentRunId,
+      ...(command.dispatchMode.type === "steer_active" ||
+      command.dispatchMode.type === "restart_active"
+        ? [command.dispatchMode.targetRunId]
+        : []),
+    ].flatMap((runId) => (runId === undefined ? [] : [runId]));
+    // Idle compaction's busy check looks for a delegated result's message under any old run.
     let projection = yield* getProjectionWithPendingEvents(
       command.threadId,
       events,
       command.idleCompaction === undefined
         ? {
-            keepRunIds: [
-              command.manualContinuationOfRunId,
-              command.restartContinuationOfRunId,
-              command.usageLimitContinuationOfRunId,
-              command.steerFollowUpOfRunId,
-              command.delegatedCompletion?.parentRunId,
-              ...(command.dispatchMode.type === "steer_active" ||
-              command.dispatchMode.type === "restart_active"
-                ? [command.dispatchMode.targetRunId]
-                : []),
-            ].flatMap((runId) => (runId === undefined ? [] : [runId])),
+            keepRunIds,
             keepMessageId: command.messageId,
+            ...(command.createdBy === "user" &&
+            command.dispatchMode.type === "start_immediately" &&
+            (command.deliveryIntent === undefined || command.deliveryIntent === "auto") &&
+            command.notification === undefined &&
+            keepRunIds.length === 0
+              ? { omitOlderCompletedRuns: true }
+              : {}),
           }
         : undefined,
     );
@@ -9407,6 +9467,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               "attempts",
               "providerThreads",
               "providerTurns",
+              "providerSessions",
             ])
             .pipe(
               Effect.mapError(
@@ -9512,6 +9573,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : sourceProjection.runs.filter(
             (candidate) => sourceRun === null || candidate.ordinal > sourceRun.ordinal,
           );
+    const sourceProviderTurn = sourceProjection?.providerTurns.find(
+      (turn) => turn.id === sourceProviderTurnId,
+    );
+    // A fork from the provider thread's newest turn forks the session head, which every native fork supports.
+    const rolledBackRunIds = new Set(
+      sourceRunsAfterFork.filter((run) => run.status === "rolled_back").map((run) => run.id),
+    );
+    const forkFromSpecificTurn =
+      sourceProviderTurn === undefined
+        ? sourceRunsAfterFork.length > 0
+        : (sourceProjection?.providerTurns.some(
+            (turn) =>
+              turn.providerThreadId === sourceProviderTurn.providerThreadId &&
+              turn.ordinal > sourceProviderTurn.ordinal &&
+              !sourceProjection.attempts.some(
+                (attempt) =>
+                  attempt.id === turn.runAttemptId && rolledBackRunIds.has(attempt.runId),
+              ),
+          ) ?? false);
+    // Agents can advertise native forks only when a session negotiates them.
+    const forkCapabilities =
+      sourceProjection?.providerSessions.find(
+        (session) =>
+          session.id === sourceProviderThread?.providerSessionId &&
+          session.providerInstanceId === modelSelection.instanceId,
+      )?.capabilities ?? capabilities;
+    // Without truncation, rolling back a later run swaps in an empty native session.
+    const sourceSessionLostForkHistory =
+      !forkCapabilities.checkpointing.providerCanRollbackConversation &&
+      sourceRunsAfterFork.some((run) => run.status === "rolled_back");
     const forkExecution =
       pendingForkTransfer === undefined || sourceRun === null
         ? null
@@ -9520,15 +9611,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               commandId: command.commandId,
               threadId: command.threadId,
               providerInstanceId: modelSelection.instanceId,
-              capabilities,
+              capabilities: forkCapabilities,
               sameProvider:
                 pendingForkTransfer.sourceProviderInstanceId === modelSelection.instanceId,
-              hasStrongNativeSource: sourceProviderThread?.nativeThreadRef?.strength === "strong",
-              hasNativeTurnBoundary:
-                sourceProjection?.providerTurns.find((turn) => turn.id === sourceProviderTurnId)
-                  ?.nativeTurnRef != null,
+              hasStrongNativeSource:
+                sourceProviderThread?.nativeThreadRef?.strength === "strong" &&
+                !sourceSessionLostForkHistory,
+              hasNativeTurnBoundary: sourceProviderTurn?.nativeTurnRef != null,
               sourceRunStatus: sourceRun.status,
-              fromSpecificTurn: sourceRun !== null,
+              fromSpecificTurn: forkFromSpecificTurn,
               sourceBusy: sourceRunsAfterFork.some(isActiveRun),
             }),
           );
@@ -9541,8 +9632,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           threadId: command.threadId,
           providerInstanceId: modelSelection.instanceId,
-          capabilities,
-          fromSpecificTurn: sourceRun !== null,
+          capabilities: forkCapabilities,
+          fromSpecificTurn: forkFromSpecificTurn,
         }),
       );
     }
@@ -16758,6 +16849,158 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return parentRunId;
   });
 
+  const dispatchGuestMessageSubmit = Effect.fn("orchestrationV2.dispatch.guestMessageSubmit")(
+    function* (
+      command: Extract<
+        OrchestrationV2ServerCommand,
+        { readonly type: "thread.guest-message.submit" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ) {
+      const projection = yield* projectionStore
+        .getThreadRecords(command.threadId, [])
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const thread = projection.thread;
+      const now = yield* DateTime.now;
+      const submitted =
+        thread.deletedAt !== null
+          ? Result.fail(`Thread ${command.threadId} is deleted.`)
+          : decideGuestShareCommand({
+              thread,
+              command,
+              now,
+            });
+      if (Result.isFailure(submitted)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: submitted.failure,
+        });
+      }
+      if (submitted.success === thread) return undefined;
+
+      const rawSettings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+      const resolved = resolveProjectSettings(rawSettings, submitted.success.projectId).settings;
+      const globalMaxRuntimeMode =
+        runtimeModeCeiling === undefined
+          ? resolved.guestSharingAutoApprovalMaxRuntimeMode
+          : clampGuestRuntimeMode(
+              resolved.guestSharingAutoApprovalMaxRuntimeMode,
+              runtimeModeCeiling.maxRuntimeMode,
+            );
+      const autoStatus =
+        submitted.success.guestShare === null ||
+        submitted.success.guestShare === undefined ||
+        submitted.success.handoff?.state === "departing" ||
+        submitted.success.handoff?.state === "departed"
+          ? "manual"
+          : computeGuestShareAutoApprovalStatus({
+              share: submitted.success.guestShare,
+              threadRuntimeMode: submitted.success.runtimeMode,
+              autoApprovalEnabled:
+                resolved.guestSharingEnabled && resolved.guestSharingAutoApprovalEnabled,
+              globalMaxRuntimeMode,
+            });
+
+      if (autoStatus === "active") {
+        const effectiveMaxRuntimeMode = clampGuestRuntimeMode(
+          resolveGuestSharePolicy(submitted.success.guestShare).maxRuntimeMode,
+          globalMaxRuntimeMode,
+        );
+        const sent = decideGuestMessageSend({
+          thread: submitted.success,
+          guestMessageId: command.guestMessageId,
+          now,
+          autoApproved: true,
+          maxRuntimeMode: effectiveMaxRuntimeMode,
+        });
+        if (Result.isSuccess(sent)) {
+          const savedEvents = yield* Ref.get(events);
+          const savedEffects = yield* Ref.get(effects);
+          const ordinal =
+            (yield* projectionStore
+              .getMessageCount(command.threadId)
+              .pipe(mapDispatchError(command))) + 1;
+          const messageId = yield* idAllocator.allocate
+            .message({ threadId: command.threadId, ordinal })
+            .pipe(mapDispatchError(command));
+          const dispatched: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> =
+            {
+              type: "message.dispatch",
+              commandId: command.commandId,
+              threadId: command.threadId,
+              messageId,
+              text: sent.success.text,
+              attachments: [...(command.attachments ?? [])],
+              dispatchMode: { type: "queue_after_active" },
+              createdBy: "user",
+              creationSource: "server",
+              context: {
+                version: 1,
+                records: [],
+                guest: sent.success.guest,
+              },
+            };
+          const cancelResult = yield* Effect.gen(function* () {
+            yield* emit(
+              events,
+              command,
+            )({
+              type: "thread.guest-share-updated",
+              threadId: command.threadId,
+              providerInstanceId: thread.providerInstanceId,
+              occurredAt: now,
+              payload: sent.success.thread,
+            });
+            return yield* dispatchMessage(dispatched, events, effects);
+          }).pipe(
+            Effect.map((cancel) => ({ ok: true as const, cancel })),
+            Effect.catchTags({
+              OrchestratorDispatchError: () => Effect.succeed({ ok: false as const }),
+              OrchestratorCommandRejectedError: () => Effect.succeed({ ok: false as const }),
+              OrchestratorProviderAdapterError: () => Effect.succeed({ ok: false as const }),
+              OrchestratorThreadAboveModeLimitError: () => Effect.succeed({ ok: false as const }),
+            }),
+          );
+          if (cancelResult.ok) {
+            yield* releaseGuestAttachments(
+              command,
+              thread.guestShare,
+              sent.success.thread.guestShare,
+              effects,
+            );
+            return cancelResult.cancel;
+          }
+          yield* Ref.set(events, savedEvents);
+          yield* Ref.set(effects, savedEffects);
+        }
+      }
+
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.guest-share-updated",
+        threadId: command.threadId,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: now,
+        payload: submitted.success,
+      });
+      yield* releaseGuestAttachments(
+        command,
+        thread.guestShare,
+        submitted.success.guestShare,
+        effects,
+      );
+      return undefined;
+    },
+  );
+
   const dispatchUnsupported = (command: OrchestrationV2ServerCommand) =>
     Effect.fail(
       new OrchestratorDispatchError({
@@ -17010,9 +17253,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.guest-share.open":
       case "thread.guest-share.redeem":
       case "thread.guest-share.close":
-      case "thread.guest-message.submit":
       case "thread.guest-message.dismiss":
         yield* dispatchGuestShare(command, events, effects);
+        break;
+      case "thread.guest-message.submit":
+        cancelUnsettledEffects = yield* dispatchGuestMessageSubmit(command, events, effects);
         break;
       case "provider-session.detach":
         yield* dispatchProviderSessionDetach(command, events, effects);
@@ -17033,6 +17278,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : {
                 ...command,
                 text: guestSend.text,
+                attachments:
+                  command.attachments.length > 0 ? command.attachments : guestSend.attachments,
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
@@ -17415,12 +17662,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A steer follow-up takes its place first and starts the queue after it commits. A send that
     // beats the run-end reaction places the ended run's unread steers before it starts anything.
     if (
-      command.type === "message.dispatch" &&
-      command.restartContinuationOfRunId === undefined &&
-      command.steerFollowUpOfRunId === undefined &&
-      (command.dispatchMode.type === "start_immediately" ||
-        command.dispatchMode.type === "queue_after_active" ||
-        command.dispatchMode.type === "defer_start")
+      (command.type === "message.dispatch" &&
+        command.restartContinuationOfRunId === undefined &&
+        command.steerFollowUpOfRunId === undefined &&
+        (command.dispatchMode.type === "start_immediately" ||
+          command.dispatchMode.type === "queue_after_active" ||
+          command.dispatchMode.type === "defer_start")) ||
+      command.type === "thread.guest-message.submit"
     ) {
       yield* mapDispatchError(command)(
         requeueUnreadSteers(command.threadId).pipe(

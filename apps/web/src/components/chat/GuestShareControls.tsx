@@ -6,19 +6,28 @@ import {
 import {
   AuthOrchestrationOperateScope,
   type ChatAttachment,
+  clampGuestRuntimeMode,
+  computeGuestShareAutoApprovalStatus,
+  GUEST_PASSPHRASE_MAX_LENGTH,
+  GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+  GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
   type GuestMessageId,
+  type GuestShareApprovalPolicy,
+  isRuntimeModeAbove,
+  type RuntimeMode,
   type ScopedThreadRef,
   type ThreadGuestShare,
 } from "@t3tools/contracts";
-import { msg, T, useGT, plural, part } from "gt-react";
-import { CheckIcon, CopyIcon, UserIcon } from "lucide-react";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { msg, T, useGT, useMessages, plural, part } from "gt-react";
+import { CheckIcon, CopyIcon, LockIcon, ShieldAlertIcon, UserIcon } from "lucide-react";
 import { useState } from "react";
 
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useQuietThreadProjection } from "~/state/entities";
-import { serverEnvironment } from "~/state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -35,6 +44,9 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { runtimeModeConfig, runtimeModeOptions } from "./runtimeModeConfig";
 import { useAssetUrls } from "~/assets/assetUrls";
 import { type ChatFileAttachment, isImageAttachment } from "../../types";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -61,8 +73,21 @@ export function GuestShareDialogHost() {
 type CreateState =
   | { readonly status: "idle" }
   | { readonly status: "creating" }
-  | { readonly status: "created"; readonly url: string }
+  | {
+      readonly status: "created";
+      readonly url: string;
+      readonly policy: GuestShareApprovalPolicy;
+    }
   | { readonly status: "failed"; readonly message: string };
+
+function useResolvedGuestSettings(threadRef: ScopedThreadRef) {
+  const thread = useQuietThreadProjection(threadRef)?.projection.thread ?? null;
+  const serverConfig = useAtomValue(environmentServerConfigsAtom).get(threadRef.environmentId);
+  const resolved = serverConfig
+    ? resolveProjectSettings(serverConfig.settings, thread?.projectId ?? null).settings
+    : null;
+  return { thread, resolved };
+}
 
 function GuestShareDialog({
   threadRef,
@@ -72,7 +97,9 @@ function GuestShareDialog({
   readonly onClose: () => void;
 }) {
   const gt = useGT();
-  const activeShare = useThreadGuestShare(threadRef);
+  const m = useMessages();
+  const { thread, resolved } = useResolvedGuestSettings(threadRef);
+  const activeShare = thread?.guestShare ?? null;
   const canCreate = useAtomValue(
     serverEnvironment.createGuestShare.permissionAtom(threadRef.environmentId),
   );
@@ -86,16 +113,66 @@ function GuestShareDialog({
       failureMessage: msg("Failed to copy guest link to the clipboard."),
     },
   });
+  const autoApprovalAllowed = resolved?.guestSharingAutoApprovalEnabled === true;
+  const settingsDefaultMaxTurns = resolved?.guestSharingAutoApprovalDefaultMaxTurns ?? 5;
+  const settingsCeilingMode: RuntimeMode =
+    resolved?.guestSharingAutoApprovalMaxRuntimeMode ?? "auto-accept-edits";
+  const [approvalPolicy, setApprovalPolicy] = useState<GuestShareApprovalPolicy>("manual");
+  const [customMaxTurns, setCustomMaxTurns] = useState<number | null>(null);
+  const [customMaxMode, setCustomMaxMode] = useState<RuntimeMode | null>(null);
+  const [passphrase, setPassphrase] = useState("");
   const [state, setState] = useState<CreateState>({ status: "idle" });
+
+  const effectivePolicy: GuestShareApprovalPolicy = autoApprovalAllowed ? approvalPolicy : "manual";
+  const effectiveMaxTurns = Math.min(
+    GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+    Math.max(GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS, customMaxTurns ?? settingsDefaultMaxTurns),
+  );
+  const effectiveCeiling = clampGuestRuntimeMode(
+    customMaxMode ?? settingsCeilingMode,
+    settingsCeilingMode,
+  );
+  const allowedCeilingOptions = runtimeModeOptions.filter(
+    (mode) => !isRuntimeModeAbove(mode, settingsCeilingMode),
+  );
+  const threadExceedsCeiling =
+    effectivePolicy === "trusted_auto" &&
+    thread !== null &&
+    isRuntimeModeAbove(thread.runtimeMode, effectiveCeiling);
+  const hasPendingMessages =
+    activeShare?.messages.some((message) => message.status === "pending") ?? false;
+
+  const activeAutoStatus =
+    activeShare && thread
+      ? computeGuestShareAutoApprovalStatus({
+          share: activeShare,
+          threadRuntimeMode: thread.runtimeMode,
+          autoApprovalEnabled: resolved?.guestSharingAutoApprovalEnabled ?? false,
+          globalMaxRuntimeMode: settingsCeilingMode,
+        })
+      : null;
 
   const create = async () => {
     setState({ status: "creating" });
+    const trimmedPassphrase = passphrase.trim();
+    const submittedPolicy = effectivePolicy;
     const result = await createGuestShare({
       environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId },
+      input: {
+        threadId: threadRef.threadId,
+        approvalPolicy: submittedPolicy,
+        ...(submittedPolicy === "trusted_auto"
+          ? {
+              maxAutoApprovedTurns: effectiveMaxTurns,
+              maxRuntimeMode: effectiveCeiling,
+            }
+          : {}),
+        ...(trimmedPassphrase.length > 0 ? { passphrase: trimmedPassphrase } : {}),
+      },
     });
     if (result._tag === "Success") {
-      setState({ status: "created", url: result.value.url });
+      setState({ status: "created", url: result.value.url, policy: submittedPolicy });
+      setPassphrase("");
       return;
     }
     if (isAtomCommandInterrupted(result)) {
@@ -122,38 +199,181 @@ function GuestShareDialog({
             <T>Share with guest</T>
           </DialogTitle>
           <DialogDescription>
-            <T>
-              The guest sees the thread as you do, including command output and the agent&apos;s
-              reasoning. Each message they send waits for you.
-            </T>
+            {(state.status === "created" ? state.policy : effectivePolicy) === "trusted_auto" ? (
+              <T>
+                The guest sees the thread live. Messages auto-dispatch up to the turn cap when this
+                thread stays within the permission ceiling.
+              </T>
+            ) : (
+              <T>
+                The guest sees the thread as you do, including command output and the agent&apos;s
+                reasoning. Each message they send waits for you.
+              </T>
+            )}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
-          {state.status === "created" ? (
-            <div className="flex items-center gap-2">
-              <Input
-                readOnly
-                aria-label={gt`Guest link`}
-                value={state.url}
-                onFocus={(event) => event.currentTarget.select()}
-              />
-              <Button size="sm" variant="outline" onClick={() => copyToClipboard(state.url)}>
-                {isCopied ? <CheckIcon /> : <CopyIcon />}
-                {isCopied ? gt`Copied` : gt({ context: "verb, copy the link" })`Copy`}
-              </Button>
-            </div>
-          ) : (
-            <p className="text-muted-foreground text-sm">
-              {activeShare !== null
-                ? gt`A new link ends the current one.`
-                : gt`The link works once and expires in 24 hours.`}
-            </p>
-          )}
-          {state.status === "failed" ? (
-            <p role="alert" className="text-destructive text-xs">
-              {state.message}
-            </p>
-          ) : null}
+          <div className="flex flex-col gap-3">
+            {activeShare !== null && activeShare.policy?.approvalPolicy === "trusted_auto" ? (
+              <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                {gt`Current link: trusted auto-approval (${{ used: activeShare.policy.autoApprovedTurnsUsed }}/${{ max: activeShare.policy.maxAutoApprovedTurns }} turns, max ${{ mode: m(runtimeModeConfig[activeShare.policy.maxRuntimeMode].label) }}).`}
+                {activeShare.requiresPassphrase ? gt` Passphrase protected.` : ""}
+                {activeAutoStatus === "mode_ceiling"
+                  ? gt` Currently paused because thread mode exceeds ceiling.`
+                  : activeAutoStatus === "budget_exhausted"
+                    ? gt` Turn budget exhausted.`
+                    : activeAutoStatus === "disabled"
+                      ? gt` Auto-approval is currently disabled in Settings.`
+                      : ""}
+              </div>
+            ) : null}
+            {state.status === "created" ? (
+              <div className="flex items-center gap-2">
+                <Input
+                  readOnly
+                  aria-label={gt`Guest link`}
+                  value={state.url}
+                  onFocus={(event) => event.currentTarget.select()}
+                />
+                <Button size="sm" variant="outline" onClick={() => copyToClipboard(state.url)}>
+                  {isCopied ? <CheckIcon /> : <CopyIcon />}
+                  {isCopied ? gt`Copied` : gt({ context: "verb, copy the link" })`Copy`}
+                </Button>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                <p className="text-muted-foreground text-sm">
+                  {activeShare !== null
+                    ? gt`A new link ends the current one.`
+                    : gt`The link works once and expires in 24 hours.`}
+                </p>
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="font-medium text-foreground">
+                    <T>Approval policy</T>
+                  </span>
+                  <Select<GuestShareApprovalPolicy>
+                    disabled={state.status === "creating"}
+                    value={effectivePolicy}
+                    onValueChange={(value) => {
+                      if (value !== null && state.status !== "creating") setApprovalPolicy(value);
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt`Approval policy`}>
+                      <SelectValue>
+                        {(value: GuestShareApprovalPolicy | null) =>
+                          value === "trusted_auto"
+                            ? gt`Trusted auto-approval`
+                            : gt`Manual owner approval`
+                        }
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="start" alignItemWithTrigger={false}>
+                      <SelectItem value="manual">{gt`Manual owner approval`}</SelectItem>
+                      <SelectItem value="trusted_auto" disabled={!autoApprovalAllowed}>
+                        {autoApprovalAllowed
+                          ? gt`Trusted auto-approval`
+                          : gt`Trusted auto-approval (off in Labs)`}
+                      </SelectItem>
+                    </SelectPopup>
+                  </Select>
+                </label>
+                {!autoApprovalAllowed ? (
+                  <p className="text-xs text-muted-foreground">
+                    <T>Turn on Guest auto-approval in Settings → Labs to create trusted links.</T>
+                  </p>
+                ) : null}
+                {effectivePolicy === "trusted_auto" ? (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="flex flex-col gap-1 text-xs">
+                      <span className="font-medium text-foreground">
+                        <T>Auto-approved turn limit</T>
+                      </span>
+                      <NumberField
+                        disabled={state.status === "creating"}
+                        value={effectiveMaxTurns}
+                        min={GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS}
+                        max={GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS}
+                        step={1}
+                        onValueChange={(value) => {
+                          if (value !== null && Number.isInteger(value)) {
+                            setCustomMaxTurns(value);
+                          }
+                        }}
+                      >
+                        <NumberFieldGroup>
+                          <NumberFieldInput aria-label={gt`Auto-approved turn limit`} />
+                        </NumberFieldGroup>
+                      </NumberField>
+                    </div>
+                    <div className="flex flex-col gap-1 text-xs">
+                      <span className="font-medium text-foreground">
+                        <T>Permission ceiling</T>
+                      </span>
+                      <Select<RuntimeMode>
+                        disabled={state.status === "creating"}
+                        value={effectiveCeiling}
+                        onValueChange={(value) => {
+                          if (value !== null) setCustomMaxMode(value);
+                        }}
+                      >
+                        <SelectTrigger size="sm" aria-label={gt`Permission ceiling`}>
+                          <SelectValue>
+                            {(value: RuntimeMode | null) =>
+                              value ? m(runtimeModeConfig[value].label) : ""
+                            }
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup align="start" alignItemWithTrigger={false}>
+                          {allowedCeilingOptions.map((mode) => (
+                            <SelectItem key={mode} value={mode}>
+                              {m(runtimeModeConfig[mode].label)}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                  </div>
+                ) : null}
+                {threadExceedsCeiling && thread !== null ? (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+                  >
+                    <ShieldAlertIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+                    <span>
+                      {gt`Thread is in ${{ threadMode: m(runtimeModeConfig[thread.runtimeMode].label) }}, above the ${{ ceilingMode: m(runtimeModeConfig[effectiveCeiling].label) }} ceiling. Messages will wait for manual approval until the thread mode is lowered.`}
+                    </span>
+                  </div>
+                ) : null}
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="flex items-center gap-1.5 font-medium text-foreground">
+                    <LockIcon aria-hidden className="size-3" />
+                    <T>Passphrase (optional)</T>
+                  </span>
+                  <Input
+                    type="password"
+                    disabled={state.status === "creating"}
+                    autoComplete="new-password"
+                    maxLength={GUEST_PASSPHRASE_MAX_LENGTH}
+                    placeholder={gt`Leave empty for no passphrase`}
+                    aria-label={gt`Passphrase`}
+                    value={passphrase}
+                    onChange={(event) => setPassphrase(event.target.value)}
+                  />
+                </label>
+              </div>
+            )}
+            {state.status === "failed" ? (
+              <p role="alert" className="text-destructive text-xs">
+                {state.message}
+              </p>
+            ) : null}
+            {hasPendingMessages && state.status !== "created" ? (
+              <p className="text-xs text-muted-foreground">
+                <T>Answer or dismiss waiting guest messages before replacing this link.</T>
+              </p>
+            ) : null}
+          </div>
         </DialogPanel>
         <DialogFooter>
           {state.status === "created" ? (
@@ -173,7 +393,7 @@ function GuestShareDialog({
               <Button
                 size="sm"
                 onClick={() => void create()}
-                disabled={!canCreate || state.status === "creating"}
+                disabled={!canCreate || state.status === "creating" || hasPendingMessages}
               >
                 {state.status === "creating" ? gt`Creating...` : gt`Create link`}
               </Button>
@@ -187,16 +407,26 @@ function GuestShareDialog({
 
 /** Header status for a shared thread, with the way to end the share. */
 export function GuestShareIndicator({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
-  const share = useThreadGuestShare(threadRef);
+  const { thread, resolved } = useResolvedGuestSettings(threadRef);
+  const share = thread?.guestShare ?? null;
   const closeGuestShare = useOrchestrationCommand(threadEnvironment.closeGuestShare, {
     label: "stop guest share",
   });
   const [closing, setClosing] = useState(false);
   if (share === null) return null;
+  const autoStatus =
+    thread && resolved
+      ? computeGuestShareAutoApprovalStatus({
+          share,
+          threadRuntimeMode: thread.runtimeMode,
+          autoApprovalEnabled: resolved.guestSharingAutoApprovalEnabled,
+          globalMaxRuntimeMode: resolved.guestSharingAutoApprovalMaxRuntimeMode,
+        })
+      : null;
   return (
     <div className="flex shrink-0 items-center gap-1 text-muted-foreground text-xs">
       <UserIcon aria-hidden className="size-3.5" />
-      <GuestShareStatus share={share} />
+      <GuestShareStatus share={share} autoStatus={autoStatus} />
       <Button
         size="xs"
         variant="ghost-muted"
@@ -216,7 +446,13 @@ export function GuestShareIndicator({ threadRef }: { readonly threadRef: ScopedT
   );
 }
 
-function GuestShareStatus({ share }: { readonly share: ThreadGuestShare }) {
+function GuestShareStatus({
+  share,
+  autoStatus,
+}: {
+  readonly share: ThreadGuestShare;
+  readonly autoStatus: ReturnType<typeof computeGuestShareAutoApprovalStatus> | null;
+}) {
   const gt = useGT();
   const expired = useDeadlinePassed(Date.parse(share.expiresAt));
   // The share stays on the thread after it expires, until the owner clears it.
@@ -227,11 +463,26 @@ function GuestShareStatus({ share }: { readonly share: ThreadGuestShare }) {
       </span>
     );
   }
+  const baseLabel =
+    share.guestName !== null
+      ? gt`${{ guestName: share.guestName }} is a guest`
+      : gt`Guest link active`;
+  if (share.policy?.approvalPolicy !== "trusted_auto") {
+    return <span>{baseLabel}</span>;
+  }
+  const quotaLabel = gt`${{ used: share.policy.autoApprovedTurnsUsed }}/${{ max: share.policy.maxAutoApprovedTurns }} auto`;
   return (
     <span>
-      {share.guestName !== null
-        ? gt`${{ guestName: share.guestName }} is a guest`
-        : gt`Guest link active`}
+      {baseLabel} ·{" "}
+      {autoStatus === "active"
+        ? quotaLabel
+        : autoStatus === "mode_ceiling"
+          ? gt`auto paused (mode)`
+          : autoStatus === "budget_exhausted"
+            ? gt`auto limit reached`
+            : autoStatus === "disabled"
+              ? gt`auto paused`
+              : quotaLabel}
     </span>
   );
 }

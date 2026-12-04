@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { ChatAttachment } from "./chatAttachment.ts";
+import { isRuntimeModeAbove, RuntimeMode } from "./providerPolicy.ts";
 import {
   GuestMessageId,
   GuestShareId,
@@ -27,6 +28,91 @@ export const GUEST_MESSAGE_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 /** Total size of the files in a share's waiting messages, so a guest cannot fill the disk. */
 export const GUEST_PENDING_ATTACHMENT_BYTES_LIMIT = 20 * 1024 * 1024;
 
+export const GUEST_SHARE_AUTO_APPROVAL_DEFAULT_MAX_TURNS = 5;
+export const GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS = 1;
+export const GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS = 50;
+
+export const GuestAutoApprovalMaxRuntimeMode = Schema.Literals([
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+]);
+export type GuestAutoApprovalMaxRuntimeMode = typeof GuestAutoApprovalMaxRuntimeMode.Type;
+
+export const GUEST_SHARE_DEFAULT_MAX_RUNTIME_MODE: GuestAutoApprovalMaxRuntimeMode =
+  "auto-accept-edits";
+export const GUEST_PASSPHRASE_MAX_LENGTH = 200;
+export const GUEST_PASSPHRASE_MAX_ATTEMPTS = 5;
+export const GUEST_PASSPHRASE_LOCKOUT_MS = 5 * 60 * 1000;
+
+export const GuestShareApprovalPolicy = Schema.Literals(["manual", "trusted_auto"]);
+export type GuestShareApprovalPolicy = typeof GuestShareApprovalPolicy.Type;
+
+export const GuestShareAutoApprovalStatus = Schema.Literals([
+  "manual",
+  "active",
+  "budget_exhausted",
+  "mode_ceiling",
+  "disabled",
+]);
+export type GuestShareAutoApprovalStatus = typeof GuestShareAutoApprovalStatus.Type;
+
+export const GuestSharePolicy = Schema.Struct({
+  approvalPolicy: GuestShareApprovalPolicy,
+  maxAutoApprovedTurns: Schema.Int.check(
+    Schema.isBetween({
+      minimum: GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+      maximum: GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+    }),
+  ),
+  autoApprovedTurnsUsed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  maxRuntimeMode: GuestAutoApprovalMaxRuntimeMode,
+});
+export type GuestSharePolicy = typeof GuestSharePolicy.Type;
+
+export const GuestPassphrase = Schema.NonEmptyString.check(
+  Schema.isMaxLength(GUEST_PASSPHRASE_MAX_LENGTH),
+  Schema.makeFilter((value) => value.trim().length > 0, {
+    description: "a non-blank passphrase",
+  }),
+);
+export type GuestPassphrase = typeof GuestPassphrase.Type;
+
+export const DEFAULT_GUEST_SHARE_POLICY: GuestSharePolicy = {
+  approvalPolicy: "manual",
+  maxAutoApprovedTurns: GUEST_SHARE_AUTO_APPROVAL_DEFAULT_MAX_TURNS,
+  autoApprovedTurnsUsed: 0,
+  maxRuntimeMode: GUEST_SHARE_DEFAULT_MAX_RUNTIME_MODE,
+};
+
+export function resolveGuestSharePolicy(
+  share: { readonly policy?: GuestSharePolicy | undefined } | null | undefined,
+): GuestSharePolicy {
+  return share?.policy ?? DEFAULT_GUEST_SHARE_POLICY;
+}
+
+export function clampGuestRuntimeMode(
+  mode: RuntimeMode,
+  ceiling: GuestAutoApprovalMaxRuntimeMode,
+): GuestAutoApprovalMaxRuntimeMode {
+  return isRuntimeModeAbove(mode, ceiling) ? ceiling : (mode as GuestAutoApprovalMaxRuntimeMode);
+}
+
+export function computeGuestShareAutoApprovalStatus(input: {
+  readonly share: { readonly policy?: GuestSharePolicy | undefined };
+  readonly threadRuntimeMode: RuntimeMode;
+  readonly autoApprovalEnabled: boolean;
+  readonly globalMaxRuntimeMode: GuestAutoApprovalMaxRuntimeMode;
+}): GuestShareAutoApprovalStatus {
+  const policy = resolveGuestSharePolicy(input.share);
+  if (policy.approvalPolicy !== "trusted_auto") return "manual";
+  if (!input.autoApprovalEnabled) return "disabled";
+  const effectiveCeiling = clampGuestRuntimeMode(policy.maxRuntimeMode, input.globalMaxRuntimeMode);
+  if (isRuntimeModeAbove(input.threadRuntimeMode, effectiveCeiling)) return "mode_ceiling";
+  if (policy.autoApprovedTurnsUsed >= policy.maxAutoApprovedTurns) return "budget_exhausted";
+  return "active";
+}
+
 export const ThreadGuestMessageStatus = Schema.Literals(["pending", "sent", "dismissed"]);
 export type ThreadGuestMessageStatus = typeof ThreadGuestMessageStatus.Type;
 
@@ -37,6 +123,8 @@ export const ThreadGuestMessage = Schema.Struct({
   submittedAt: IsoDateTime,
   /** The thread's attachments, deleted if the message is dismissed. Absent on older messages. */
   attachments: Schema.optional(Schema.Array(ChatAttachment)),
+  /** True when auto-approved under a trusted guest link without manual owner confirmation. */
+  autoApproved: Schema.optional(Schema.Boolean),
 });
 export type ThreadGuestMessage = typeof ThreadGuestMessage.Type;
 
@@ -49,13 +137,30 @@ export const ThreadGuestShare = Schema.Struct({
   /** Set once, when the guest redeems the link. */
   guestName: Schema.NullOr(TrimmedNonEmptyString),
   messages: Schema.Array(ThreadGuestMessage),
+  /** Absent on links created before configurable auto-approval policies; defaults to manual. */
+  policy: Schema.optional(GuestSharePolicy),
+  /** True when redeeming this link requires verifying a server-stored passphrase. */
+  requiresPassphrase: Schema.optional(Schema.Boolean),
 });
 export type ThreadGuestShare = typeof ThreadGuestShare.Type;
 
 export const pendingGuestMessageCount = (share: ThreadGuestShare | null | undefined): number =>
   share?.messages.filter((message) => message.status === "pending").length ?? 0;
 
-export const GuestShareCreateInput = Schema.Struct({ threadId: ThreadId });
+export const GuestShareCreateInput = Schema.Struct({
+  threadId: ThreadId,
+  approvalPolicy: Schema.optional(GuestShareApprovalPolicy),
+  maxAutoApprovedTurns: Schema.optional(
+    Schema.Int.check(
+      Schema.isBetween({
+        minimum: GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+        maximum: GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+      }),
+    ),
+  ),
+  maxRuntimeMode: Schema.optional(GuestAutoApprovalMaxRuntimeMode),
+  passphrase: Schema.optional(GuestPassphrase),
+});
 export type GuestShareCreateInput = typeof GuestShareCreateInput.Type;
 
 export const GuestShareCreateResult = Schema.Struct({
@@ -66,6 +171,7 @@ export type GuestShareCreateResult = typeof GuestShareCreateResult.Type;
 
 const GUEST_SHARE_CREATE_MESSAGES = {
   disabled: "Guest links are off. Turn them on in Settings > Labs.",
+  auto_approval_disabled: "Auto-approval for guest links is off. Turn it on in Settings > Labs.",
   connect_unavailable: "Guest links need a running T3 Connect tunnel.",
   thread_unavailable: "This thread cannot be shared.",
   read_failed: "Failed to read the shared thread.",
@@ -77,6 +183,7 @@ export class GuestShareCreateError extends Schema.TaggedError<GuestShareCreateEr
   {
     reason: Schema.Literals([
       "disabled",
+      "auto_approval_disabled",
       "connect_unavailable",
       "thread_unavailable",
       "read_failed",
@@ -101,6 +208,7 @@ export const GuestRedeemRequest = Schema.Struct({
       description: "a single line of text",
     }),
   ),
+  passphrase: Schema.optional(Schema.String),
 });
 export type GuestRedeemRequest = typeof GuestRedeemRequest.Type;
 

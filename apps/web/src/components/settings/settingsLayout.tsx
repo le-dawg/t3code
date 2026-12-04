@@ -1,5 +1,5 @@
 import { SettingsGroup } from "./SettingsGroup";
-import { AuthSettingsWriteScope } from "@t3tools/contracts";
+import { AuthAccessWriteScope, AuthSettingsWriteScope } from "@t3tools/contracts";
 import { usePrimaryEnvironmentId, usePrimaryEnvironment } from "../../state/environments";
 import { useEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { useServerConfigs } from "../../state/entities";
@@ -351,14 +351,32 @@ export function SettingsRow({
   const context = useOptionalSettingsScope();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const primaryEnvironment = usePrimaryEnvironment();
-  const primaryCanWrite = useEnvironmentScope(primaryEnvironmentId, AuthSettingsWriteScope);
-  const writableIds = useEnvironmentsWithScope(
+  const primaryCanWriteSettings = useEnvironmentScope(primaryEnvironmentId, AuthSettingsWriteScope);
+  const primaryCanWriteAccess = useEnvironmentScope(primaryEnvironmentId, AuthAccessWriteScope);
+  const writableSettingsIds = useEnvironmentsWithScope(
     context?.connectedEnvironments ?? [],
     AuthSettingsWriteScope,
   );
+  const writableAccessIds = useEnvironmentsWithScope(
+    context?.connectedEnvironments ?? [],
+    AuthAccessWriteScope,
+  );
+  const needsAccessScope = settingKeys.some(
+    (key) =>
+      key === "requireConnectDeviceApproval" ||
+      key === "enablePreviewTunnel" ||
+      key === "guestSharingAutoApprovalEnabled" ||
+      key === "guestSharingAutoApprovalDefaultMaxTurns" ||
+      key === "guestSharingAutoApprovalMaxRuntimeMode",
+  );
+  const primaryCanWrite = primaryCanWriteSettings && (!needsAccessScope || primaryCanWriteAccess);
   const canWriteSettings = context
     ? context.connectedEnvironments.length > 0 &&
-      context.connectedEnvironments.every((target) => writableIds.has(target.environmentId))
+      context.connectedEnvironments.every(
+        (target) =>
+          writableSettingsIds.has(target.environmentId) &&
+          (!needsAccessScope || writableAccessIds.has(target.environmentId)),
+      )
     : primaryCanWrite;
   const serverConfigs = useServerConfigs();
   // An administrator's lock on any target wins over every other reason a control is inert.
@@ -445,7 +463,11 @@ export function SettingsRow({
   const lackingPermissionMessage = () => {
     const environments = context
       ? context.connectedEnvironments
-          .filter((target) => !writableIds.has(target.environmentId))
+          .filter(
+            (target) =>
+              !writableSettingsIds.has(target.environmentId) ||
+              (needsAccessScope && !writableAccessIds.has(target.environmentId)),
+          )
           .map((target) => target.label)
           .join(", ")
       : primaryEnvironment?.label;
@@ -536,6 +558,11 @@ export function SettingsRow({
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex min-h-5 items-center gap-1.5">
             <h3 className="text-sm font-medium text-foreground">{title}</h3>
+            {renderedReset ? (
+              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
+                {renderedReset}
+              </span>
+            ) : null}
             {renderedInheritance ? (
               <span
                 className={cn(
@@ -549,9 +576,6 @@ export function SettingsRow({
                 {renderedInheritance}
               </span>
             ) : null}
-            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
-              {renderedReset}
-            </span>
           </div>
           {description ? (
             <p className="max-w-2xl text-pretty text-xs leading-normal text-muted-foreground">

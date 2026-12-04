@@ -5,7 +5,18 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ThreadGuestShare, ThreadId } from "@t3tools/contracts";
+import {
+  clampGuestRuntimeMode,
+  type EnvironmentId,
+  GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+  GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+  type GuestShareApprovalPolicy,
+  isRuntimeModeAbove,
+  type RuntimeMode,
+  type ThreadGuestShare,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import * as DateTime from "effect/DateTime";
 import { useMemo, useState } from "react";
@@ -17,15 +28,20 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { Notice } from "../../components/ui/Notice";
+import { NumberField } from "../../components/ui/NumberField";
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { SecretTextInput } from "../../components/ui/SecretTextInput";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useDeadlinePassed } from "../../lib/clock";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
-import { serverEnvironment } from "../../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { environmentThreadDetails } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useThreadGuestShare } from "./ThreadGuestShareBar";
+import { RUNTIME_MODE_CHOICES } from "./thread-settings-options";
 
 const TITLE = msg("Share with guest");
 const COPY_FEEDBACK_DURATION_MS = 1200;
@@ -67,6 +83,37 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
     (status) => status === "deleted",
   );
   const threadLoadError = useAtomValue(environmentThreadDetails.errorAtom(threadRef));
+  const serverConfig = useAtomValue(environmentServerConfigsAtom, (configs) =>
+    configs?.get?.(environmentId),
+  );
+  const resolved = serverConfig
+    ? resolveProjectSettings(serverConfig.settings, thread?.projection.thread.projectId ?? null)
+        .settings
+    : null;
+  const autoApprovalAllowed = resolved?.guestSharingAutoApprovalEnabled === true;
+  const settingsDefaultMaxTurns = resolved?.guestSharingAutoApprovalDefaultMaxTurns ?? 5;
+  const settingsCeilingMode: RuntimeMode =
+    resolved?.guestSharingAutoApprovalMaxRuntimeMode ?? "auto-accept-edits";
+  const [approvalPolicy, setApprovalPolicy] = useState<GuestShareApprovalPolicy>("manual");
+  const [customMaxTurns, setCustomMaxTurns] = useState<number | null>(null);
+  const [customMaxMode, setCustomMaxMode] = useState<RuntimeMode | null>(null);
+  const [passphrase, setPassphrase] = useState("");
+  const effectivePolicy: GuestShareApprovalPolicy = autoApprovalAllowed ? approvalPolicy : "manual";
+  const effectiveMaxTurns = Math.min(
+    GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+    Math.max(GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS, customMaxTurns ?? settingsDefaultMaxTurns),
+  );
+  const effectiveCeiling = clampGuestRuntimeMode(
+    customMaxMode ?? settingsCeilingMode,
+    settingsCeilingMode,
+  );
+  const allowedCeilingOptions = RUNTIME_MODE_CHOICES.filter(
+    (choice) => !isRuntimeModeAbove(choice.mode, settingsCeilingMode),
+  );
+  const threadExceedsCeiling =
+    effectivePolicy === "trusted_auto" &&
+    thread !== null &&
+    isRuntimeModeAbove(thread.projection.thread.runtimeMode, effectiveCeiling);
   const canCreate = useAtomValue(serverEnvironment.createGuestShare.permissionAtom(environmentId));
   const createGuestShare = useAtomCommand(serverEnvironment.createGuestShare, {
     reportFailure: false,
@@ -88,7 +135,21 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
       return;
     }
     setState({ status: "creating" });
-    const result = await createGuestShare({ environmentId, input: { threadId } });
+    const trimmedPassphrase = passphrase.trim();
+    const result = await createGuestShare({
+      environmentId,
+      input: {
+        threadId,
+        approvalPolicy: effectivePolicy,
+        ...(effectivePolicy === "trusted_auto"
+          ? {
+              maxAutoApprovedTurns: effectiveMaxTurns,
+              maxRuntimeMode: effectiveCeiling,
+            }
+          : {}),
+        ...(trimmedPassphrase.length > 0 ? { passphrase: trimmedPassphrase } : {}),
+      },
+    });
     if (result._tag === "Success") {
       setState({ status: "created", url: result.value.url, share: result.value.share });
       return;
@@ -185,10 +246,17 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
               />
             </View>
             <Text className="min-w-0 flex-1 text-sm leading-normal text-foreground-secondary">
-              <T>
-                The guest sees the thread as you do, including command output and the agent's
-                reasoning. Each message they send waits for you.
-              </T>
+              {effectivePolicy === "trusted_auto" ? (
+                <T>
+                  The guest sees the thread live. Messages auto-dispatch up to the turn cap when
+                  this thread stays within the permission ceiling.
+                </T>
+              ) : (
+                <T>
+                  The guest sees the thread as you do, including command output and the agent's
+                  reasoning. Each message they send waits for you.
+                </T>
+              )}
             </Text>
           </View>
           <View className="gap-1.5">
@@ -212,6 +280,63 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
             {hasPendingMessages ? (
               <Text className="text-sm text-foreground-muted">{m(PENDING_MESSAGES_NOTICE)}</Text>
             ) : null}
+            {autoApprovalAllowed ? (
+              <View className="gap-3 pt-1">
+                <SegmentedControl
+                  options={[
+                    { value: "manual", label: gt`Manual` },
+                    { value: "trusted_auto", label: gt`Trusted auto` },
+                  ]}
+                  selected={effectivePolicy}
+                  onSelect={(value) => setApprovalPolicy(value)}
+                  size="compact"
+                  variant="standalone"
+                />
+                {effectivePolicy === "trusted_auto" ? (
+                  <>
+                    <NumberField
+                      label={gt`Auto-approved turns`}
+                      min={GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS}
+                      max={GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS}
+                      value={effectiveMaxTurns}
+                      onValueChange={(value) => setCustomMaxTurns(value)}
+                    />
+                    {allowedCeilingOptions.length > 1 ? (
+                      <View className="gap-1.5">
+                        <Text className="text-xs font-medium text-foreground">
+                          {gt`Permission ceiling`}
+                        </Text>
+                        <SegmentedControl
+                          options={allowedCeilingOptions.map((choice) => ({
+                            value: choice.mode,
+                            label: m(choice.label),
+                          }))}
+                          selected={effectiveCeiling}
+                          onSelect={(value) => setCustomMaxMode(value)}
+                          size="compact"
+                          variant="standalone"
+                        />
+                      </View>
+                    ) : null}
+                  </>
+                ) : null}
+                {threadExceedsCeiling ? (
+                  <Notice
+                    icon="exclamationmark.shield"
+                    message={gt`Thread permission mode exceeds the auto-approval ceiling. Messages will wait for manual approval.`}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+            <SecretTextInput
+              accessibilityLabel={gt`Optional passphrase`}
+              placeholder={gt`Passphrase (optional)`}
+              value={passphrase}
+              onChangeText={setPassphrase}
+              onSubmitEditing={() => {}}
+              editable={!creating}
+              returnKeyType="done"
+            />
             {state.status === "failed" ? (
               <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
                 {state.message}

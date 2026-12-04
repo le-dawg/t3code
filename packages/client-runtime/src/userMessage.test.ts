@@ -198,6 +198,28 @@ describe("resolveUserMessagePresentation", () => {
         },
       }),
     ).toEqual({ text: "Why?", attribution: "guest", scheduledTaskId: undefined, guestName: "Sam" });
+
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        createdBy: "user",
+        text: "Message from guest Sam (auto-approved via trusted guest link; not reviewed by the owner):\n\nAuto?",
+        context: {
+          guest: {
+            guestMessageId: GuestMessageId.make("guest-message:two"),
+            name: "Sam",
+            text: "Auto?",
+            autoApproved: true,
+          },
+        },
+      }),
+    ).toEqual({
+      text: "Auto?",
+      attribution: "guest",
+      scheduledTaskId: undefined,
+      guestName: "Sam",
+      guestAutoApproved: true,
+    });
   });
 
   it("attributes older server-sent restart continuations to T3 Code, not another agent", () => {

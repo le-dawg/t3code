@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -354,4 +355,115 @@ it.effect("brings a settled thread back when its guest sends a request", () =>
     assert.isNull(thread.settledOverride);
     assert.isNull(thread.settledAt);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "auto-dispatches within trusted mode & turn cap and pauses when full-access exceeds ceiling",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      yield* serverSettings.updateSettings({
+        guestSharingEnabled: true,
+        guestSharingAutoApprovalEnabled: true,
+        guestSharingAutoApprovalDefaultMaxTurns: 1,
+        guestSharingAutoApprovalMaxRuntimeMode: "auto-accept-edits",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-trusted"),
+        threadId,
+        projectId: ProjectId.make("project:guest-share"),
+        title: "Trusted",
+        modelSelection: { instanceId, model: "gpt-5.1-codex" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.guest-share.open",
+        commandId: CommandId.make("open-trusted"),
+        threadId,
+        shareId,
+        host: "env.t3.test",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        policy: {
+          approvalPolicy: "trusted_auto",
+          maxAutoApprovedTurns: 1,
+          autoApprovedTurnsUsed: 0,
+          maxRuntimeMode: "approval-required",
+        },
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.guest-share.redeem",
+        commandId: CommandId.make("redeem-trusted"),
+        threadId,
+        shareId,
+        guestName: "Sam",
+      });
+
+      // Thread starts in full-access (above auto-accept-edits ceiling), so submit stays pending.
+      const msg1 = GuestMessageId.make("guest-msg-ceiling");
+      yield* orchestrator.dispatch({
+        type: "thread.guest-message.submit",
+        commandId: CommandId.make("submit-1"),
+        threadId,
+        shareId,
+        guestMessageId: msg1,
+        text: "Above ceiling",
+      });
+      const paused = yield* projections.getThreadProjection(threadId);
+      assert.equal(paused.runs.length, 0);
+      assert.equal(paused.thread.guestShare?.messages[0]?.status, "pending");
+
+      // Lower mode to approval-required: next submit auto-dispatches and exhausts 1/1 budget.
+      yield* orchestrator.dispatch({
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make("set-approval"),
+        threadId,
+        runtimeMode: "approval-required",
+      });
+      const msg2 = GuestMessageId.make("guest-msg-auto");
+      yield* orchestrator.dispatch({
+        type: "thread.guest-message.submit",
+        commandId: CommandId.make("submit-2"),
+        threadId,
+        shareId,
+        guestMessageId: msg2,
+        text: "Auto turn 1",
+      });
+      const autoSent = yield* projections.getThreadProjection(threadId);
+      assert.equal(autoSent.runs.length, 1);
+      assert.equal(autoSent.thread.guestShare?.policy?.autoApprovedTurnsUsed, 1);
+      assert.equal(
+        autoSent.thread.guestShare?.messages.find((m) => m.id === msg2)?.autoApproved,
+        true,
+      );
+      assert.equal(
+        autoSent.messages[0]?.text,
+        "Message from guest Sam (auto-approved via trusted guest link; not reviewed by the owner):\n\nAuto turn 1",
+      );
+      assert.equal(autoSent.messages[0]?.context?.guest?.maxRuntimeMode, "approval-required");
+
+      // Next submit after budget exhausted stays pending and does not create a second run.
+      const msg3 = GuestMessageId.make("guest-msg-over-cap");
+      yield* orchestrator.dispatch({
+        type: "thread.guest-message.submit",
+        commandId: CommandId.make("submit-3"),
+        threadId,
+        shareId,
+        guestMessageId: msg3,
+        text: "Over cap",
+      });
+      const capped = yield* projections.getThreadProjection(threadId);
+      assert.equal(capped.runs.length, 1);
+      assert.equal(
+        capped.thread.guestShare?.messages.find((m) => m.id === msg3)?.status,
+        "pending",
+      );
+    }).pipe(Effect.provide(layerTest)),
 );

@@ -1,4 +1,5 @@
 import {
+  type ChatAttachment,
   GUEST_PENDING_ATTACHMENT_BYTES_LIMIT,
   GUEST_PENDING_MESSAGE_LIMIT,
   GUEST_RESOLVED_MESSAGE_LIMIT,
@@ -7,6 +8,7 @@ import {
   type OrchestrationMessageContext,
   type OrchestrationV2AppThread,
   type OrchestrationV2ServerCommand,
+  type RuntimeMode,
   type ThreadGuestMessage,
   type ThreadGuestShare,
 } from "@t3tools/contracts";
@@ -81,16 +83,28 @@ const resolveMessage = (
   share: ThreadGuestShare,
   guestMessageId: GuestMessageId,
   status: "sent" | "dismissed",
+  options?: { readonly autoApproved?: boolean },
 ): Result.Result<ThreadGuestShare, string> => {
   const message = share.messages.find((candidate) => candidate.id === guestMessageId);
   if (message === undefined || message.status !== "pending") {
     return Result.fail(`Guest message ${guestMessageId} is not pending.`);
   }
+  const autoApproved = status === "sent" && options?.autoApproved === true;
   return Result.succeed({
     ...share,
+    ...(autoApproved && share.policy !== undefined
+      ? {
+          policy: {
+            ...share.policy,
+            autoApprovedTurnsUsed: share.policy.autoApprovedTurnsUsed + 1,
+          },
+        }
+      : {}),
     messages: trimResolved(
       share.messages.map((candidate) =>
-        candidate.id === guestMessageId ? { ...candidate, status } : candidate,
+        candidate.id === guestMessageId
+          ? { ...candidate, status, ...(autoApproved ? { autoApproved: true } : {}) }
+          : candidate,
       ),
     ),
   });
@@ -123,6 +137,8 @@ export function decideGuestShareCommand(input: {
         expiresAt: command.expiresAt,
         guestName: null,
         messages: [],
+        ...(command.policy === undefined ? {} : { policy: command.policy }),
+        ...(command.requiresPassphrase === true ? { requiresPassphrase: true } : {}),
       });
     }
     case "thread.guest-share.close":
@@ -202,24 +218,89 @@ export function decideGuestMessageSend(input: {
   readonly thread: OrchestrationV2AppThread;
   readonly guestMessageId: GuestMessageId;
   readonly now: DateTime.Utc;
+  readonly autoApproved?: boolean;
+  readonly maxRuntimeMode?: RuntimeMode;
 }): Result.Result<
   {
     readonly thread: OrchestrationV2AppThread;
     readonly text: string;
     readonly guest: GuestMessageAttribution;
+    readonly attachments: ReadonlyArray<ChatAttachment>;
   },
   string
 > {
   const share = input.thread.guestShare ?? null;
   if (share === null) return Result.fail("This thread has no guest link.");
+  const autoApproved = input.autoApproved === true;
+  if (autoApproved) {
+    if (share.policy?.approvalPolicy !== "trusted_auto") {
+      return Result.fail("This guest link requires manual owner approval.");
+    }
+    if (share.policy.autoApprovedTurnsUsed >= share.policy.maxAutoApprovedTurns) {
+      return Result.fail("This guest link has reached its auto-approved turn limit.");
+    }
+  }
   const message = share.messages.find((candidate) => candidate.id === input.guestMessageId);
   const name = share.guestName ?? "Guest";
   const guestText = message?.text ?? "";
-  return Result.map(resolveMessage(share, input.guestMessageId, "sent"), (next) => ({
-    thread: { ...input.thread, guestShare: next, updatedAt: input.now },
-    text: `Message from guest ${name}, sent by the owner:\n\n${guestText}`,
-    guest: { guestMessageId: input.guestMessageId, name, text: guestText, shareId: share.id },
-  }));
+  return Result.map(
+    resolveMessage(share, input.guestMessageId, "sent", { autoApproved }),
+    (next) => ({
+      thread: { ...input.thread, guestShare: next, updatedAt: input.now },
+      text: autoApproved
+        ? `Message from guest ${name} (auto-approved via trusted guest link; not reviewed by the owner):\n\n${guestText}`
+        : `Message from guest ${name}, sent by the owner:\n\n${guestText}`,
+      guest: {
+        guestMessageId: input.guestMessageId,
+        name,
+        text: guestText,
+        shareId: share.id,
+        ...(autoApproved
+          ? {
+              autoApproved: true,
+              ...(input.maxRuntimeMode !== undefined
+                ? { maxRuntimeMode: input.maxRuntimeMode }
+                : {}),
+            }
+          : {}),
+      },
+      attachments: message?.attachments ?? [],
+    }),
+  );
+}
+
+/**
+ * A queued auto-approved send exceeded the permission ceiling when starting (e.g. because the
+ * owner raised the thread's runtime mode while queued). The queued run is cancelled and the
+ * message is returned to "pending" status for manual owner approval, refunding the turn budget.
+ */
+export function guestShareAfterCeilingExceeded(
+  thread: OrchestrationV2AppThread,
+  guest: Pick<GuestMessageAttribution, "guestMessageId" | "shareId">,
+  now: DateTime.Utc,
+): OrchestrationV2AppThread {
+  const share = thread.guestShare ?? null;
+  if (share === null || share.id !== guest.shareId) return thread;
+  const message = share.messages.find((candidate) => candidate.id === guest.guestMessageId);
+  if (message?.status !== "sent") return thread;
+  const policy = share.policy;
+  const nextPolicy =
+    policy && policy.autoApprovedTurnsUsed > 0
+      ? { ...policy, autoApprovedTurnsUsed: policy.autoApprovedTurnsUsed - 1 }
+      : policy;
+  return {
+    ...thread,
+    guestShare: {
+      ...share,
+      policy: nextPolicy,
+      messages: share.messages.map((candidate) =>
+        candidate.id === guest.guestMessageId
+          ? { ...candidate, status: "pending", autoApproved: undefined }
+          : candidate,
+      ),
+    },
+    updatedAt: now,
+  };
 }
 
 /**

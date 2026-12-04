@@ -236,6 +236,14 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
       request: { type: "attachment.cleanup", attachmentIds },
     });
   }
+  if (projection.thread.guestShare?.requiresPassphrase === true) {
+    effects.push({
+      id: `effect:${command.commandId}:guest-passphrase.cleanup`,
+      commandId: command.commandId,
+      threadId: command.threadId,
+      request: { type: "guest-passphrase.cleanup", shareId: projection.thread.guestShare.id },
+    });
+  }
   effects.push({
     id: `effect:${command.commandId}:thread-content.purge`,
     commandId: command.commandId,

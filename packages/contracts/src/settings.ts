@@ -37,6 +37,13 @@ import {
 import { ModelSelection } from "./modelSelection.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
+import {
+  GUEST_SHARE_AUTO_APPROVAL_DEFAULT_MAX_TURNS,
+  GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+  GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+  GUEST_SHARE_DEFAULT_MAX_RUNTIME_MODE,
+  GuestAutoApprovalMaxRuntimeMode,
+} from "./guestShare.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
 import {
   BrowserRecordingFrameRate,
@@ -525,6 +532,8 @@ export const ClientSettingsSchema = Schema.Struct({
   onboardingCompletedAt: Schema.NullOr(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  // Mirrors ServerSettings.githubStarPromptDismissed; synced directly rather than via UnifiedSettings.
+  githubStarPromptDismissed: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   persistComposerContextStrip: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -1256,6 +1265,9 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "speechProjectCustomWords",
   "mcpServers",
   "disabledSkills",
+  "guestSharingAutoApprovalEnabled",
+  "guestSharingAutoApprovalDefaultMaxTurns",
+  "guestSharingAutoApprovalMaxRuntimeMode",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1300,6 +1312,16 @@ export const ProjectSettingsOverrides = Schema.Struct({
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
+  guestSharingAutoApprovalEnabled: Schema.optionalKey(Schema.Boolean),
+  guestSharingAutoApprovalDefaultMaxTurns: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isBetween({
+        minimum: GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+        maximum: GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+      }),
+    ),
+  ),
+  guestSharingAutoApprovalMaxRuntimeMode: Schema.optionalKey(GuestAutoApprovalMaxRuntimeMode),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1513,11 +1535,16 @@ export const ServerSettings = Schema.Struct({
   ).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Fold once so restarts cannot undo later UI resets. */
   projectSettingsFolded: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Rename old default provider names once so users can choose them again. */
+  providerDisplayNamesMigrated: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
 
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Enabling the Device panel must not grant providers device control. */
   enableDeviceSupport: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   deviceOnboardingCompleted: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  githubStarPromptDismissed: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   deviceHosts: SshDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   easDeviceHosts: EasDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   simlockDeviceHosts: SimlockDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -1549,6 +1576,21 @@ export const ServerSettings = Schema.Struct({
   hideTaggedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Beta: guest links for this machine's threads. Off refuses new links and pauses existing ones. */
   guestSharingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Beta: allow guest links with trusted auto-approval (bounded by turn cap and runtime ceiling). */
+  guestSharingAutoApprovalEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+  /** Default maximum auto-approved turns granted to new trusted guest links. */
+  guestSharingAutoApprovalDefaultMaxTurns: Schema.Int.check(
+    Schema.isBetween({
+      minimum: GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+      maximum: GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+    }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(GUEST_SHARE_AUTO_APPROVAL_DEFAULT_MAX_TURNS))),
+  /** Highest thread runtime mode permitted to auto-dispatch guest messages. */
+  guestSharingAutoApprovalMaxRuntimeMode: GuestAutoApprovalMaxRuntimeMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(GUEST_SHARE_DEFAULT_MAX_RUNTIME_MODE)),
+  ),
   /**
    * Beta: links to the user's other machines, both ways. Off refuses new links, calls over links
    * and tasks on another machine; tasks already running there finish.
@@ -1885,6 +1927,38 @@ const ModelSelectionPatch = Schema.Struct({
   options: Schema.optionalKey(ProviderOptionSelections),
 });
 
+/** Keys inside ProjectSettingsOverrides that modify guest auto-approval policy and require AuthAccessWriteScope. */
+export const ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS = [
+  "guestSharingAutoApprovalEnabled",
+  "guestSharingAutoApprovalDefaultMaxTurns",
+  "guestSharingAutoApprovalMaxRuntimeMode",
+] as const;
+export type AccessControlledProjectOverrideKey =
+  (typeof ACCESS_CONTROLLED_PROJECT_OVERRIDE_KEYS)[number];
+
+/** Patch shape for one project's override entry; omitted access/provider fields retain stored values and null clears them. */
+export const ProjectSettingsOverridesPatch = keepUnknownOverrideKeys(
+  Schema.Struct({
+    ...ProjectSettingsOverrides.fields,
+    sourceControlWritingStyle: Schema.optionalKey(SourceControlWritingStyleSettings),
+    guestSharingAutoApprovalEnabled: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+    guestSharingAutoApprovalDefaultMaxTurns: Schema.optionalKey(
+      Schema.NullOr(
+        Schema.Int.check(
+          Schema.isBetween({
+            minimum: GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+            maximum: GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+          }),
+        ),
+      ),
+    ),
+    guestSharingAutoApprovalMaxRuntimeMode: Schema.optionalKey(
+      Schema.NullOr(GuestAutoApprovalMaxRuntimeMode),
+    ),
+  }),
+);
+export type ProjectSettingsOverridesPatch = typeof ProjectSettingsOverridesPatch.Type;
+
 export const ServerSettingsPatch = Schema.Struct({
   setModelFavorites: Schema.optionalKey(
     Schema.Array(Schema.Struct({ ...ModelFavorite.fields, favorite: Schema.Boolean })),
@@ -1970,23 +2044,14 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
-  /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
+  /** Replaces each project's non-protected overrides; null removes the entry. Omitted providerInstances and guest auto-approval fields retain stored values. */
   projectSettingsOverrides: Schema.optionalKey(
-    Schema.Record(
-      ProjectId,
-      Schema.NullOr(
-        keepUnknownOverrideKeys(
-          Schema.Struct({
-            ...ProjectSettingsOverrides.fields,
-            sourceControlWritingStyle: Schema.optionalKey(SourceControlWritingStyleSettings),
-          }),
-        ),
-      ),
-    ),
+    Schema.Record(ProjectId, Schema.NullOr(ProjectSettingsOverridesPatch)),
   ),
   enableAgentDeviceAccess: Schema.optionalKey(Schema.Boolean),
   enableDeviceSupport: Schema.optionalKey(Schema.Boolean),
   deviceOnboardingCompleted: Schema.optionalKey(Schema.Boolean),
+  githubStarPromptDismissed: Schema.optionalKey(Schema.Boolean),
   deviceHosts: Schema.optionalKey(SshDeviceHostConfigs),
   easDeviceHosts: Schema.optionalKey(EasDeviceHostConfigs),
   simlockDeviceHosts: Schema.optionalKey(SimlockDeviceHostConfigs),
@@ -2002,6 +2067,16 @@ export const ServerSettingsPatch = Schema.Struct({
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
+  guestSharingAutoApprovalEnabled: Schema.optionalKey(Schema.Boolean),
+  guestSharingAutoApprovalDefaultMaxTurns: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isBetween({
+        minimum: GUEST_SHARE_AUTO_APPROVAL_MIN_TURNS,
+        maximum: GUEST_SHARE_AUTO_APPROVAL_MAX_TURNS,
+      }),
+    ),
+  ),
+  guestSharingAutoApprovalMaxRuntimeMode: Schema.optionalKey(GuestAutoApprovalMaxRuntimeMode),
   linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
@@ -2111,7 +2186,13 @@ export function requiredScopesForServerSettingsPatch(
   let changesAccess = false;
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
-    if (key === "requireConnectDeviceApproval" || key === "enablePreviewTunnel") {
+    if (
+      key === "requireConnectDeviceApproval" ||
+      key === "enablePreviewTunnel" ||
+      key === "guestSharingAutoApprovalEnabled" ||
+      key === "guestSharingAutoApprovalDefaultMaxTurns" ||
+      key === "guestSharingAutoApprovalMaxRuntimeMode"
+    ) {
       changesAccess = true;
     } else if (
       key === "providers" ||
@@ -2140,6 +2221,16 @@ export function requiredScopesForServerSettingsPatch(
     )
   ) {
     changesProviders = true;
+  }
+  if (
+    Object.values(patch.projectSettingsOverrides ?? {}).some(
+      (entry) =>
+        entry?.guestSharingAutoApprovalEnabled !== undefined ||
+        entry?.guestSharingAutoApprovalDefaultMaxTurns !== undefined ||
+        entry?.guestSharingAutoApprovalMaxRuntimeMode !== undefined,
+    )
+  ) {
+    changesAccess = true;
   }
   return [
     ...(changesSettings || (!changesProviders && !changesAccess) ? [AuthSettingsWriteScope] : []),
@@ -2199,6 +2290,7 @@ export const ClientSettingsPatch = Schema.Struct({
   environmentIdentificationMode: Schema.optionalKey(EnvironmentIdentificationMode),
   glassOpacity: Schema.optionalKey(GlassOpacity),
   onboardingCompletedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  githubStarPromptDismissed: Schema.optionalKey(Schema.Boolean),
   fontSizeInterface: Schema.optionalKey(InterfaceFontSize),
   fontSizePrompt: Schema.optionalKey(PromptFontSize),
   fontSizeCode: Schema.optionalKey(CodeFontSize),
